@@ -1,0 +1,422 @@
+# =============================================================================
+# Genie ZeroOps Integration Pack - Configuration
+# =============================================================================
+# Databricks Lakeflow Pipeline Modernization Starter Kit
+# Blue Orange Digital
+#
+# ZeroOps is an AI-assisted operations agent for Lakeflow pipelines. It
+# monitors pipeline health, classifies incidents, proposes fixes, and
+# (with human approval) applies remediations.
+#
+# IMPORTANT: Ship with conservative defaults. ALL fixes require human approval
+# in the initial deployment. ZeroOps proposes and tests fixes; humans approve.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# General Settings
+# -----------------------------------------------------------------------------
+zeroops:
+  version: "1.0"
+  mode: "propose"  # monitor | propose | auto_approve_selective
+  # - monitor: observe only, no fix proposals (Week 1 default)
+  # - propose: propose fixes, all require human approval (Week 2+)
+  # - auto_approve_selective: low-risk fixes auto-approved (Week 3+ after track record)
+
+  workspace:
+    url: "${DATABRICKS_WORKSPACE_URL}"
+    # Service principal with scoped permissions for ZeroOps
+    service_principal: "zeroops-agent-sp"
+
+  unity_catalog:
+    # Catalog where ZeroOps stores its operational metadata
+    operations_catalog: "ops_zeroops"
+    operations_schema: "agent_metadata"
+    # Enable lineage-based root-cause tracing through Unity Catalog
+    lineage_tracing_enabled: true
+
+# -----------------------------------------------------------------------------
+# Pipeline Monitoring Scope
+# -----------------------------------------------------------------------------
+# Define which Lakeflow DLT pipelines ZeroOps monitors. Use explicit includes
+# rather than wildcards to prevent ZeroOps from interfering with development
+# or experimental pipelines.
+# -----------------------------------------------------------------------------
+monitoring:
+  pipelines:
+    include:
+      # List pipeline names or IDs explicitly
+      - pipeline_name: "prod_ingestion_*"
+        catalog: "prod"
+        priority: "high"
+      - pipeline_name: "prod_transform_*"
+        catalog: "prod"
+        priority: "high"
+      - pipeline_name: "prod_serving_*"
+        catalog: "prod"
+        priority: "critical"
+    exclude:
+      # Never monitor dev/staging unless explicitly added
+      - pipeline_name: "dev_*"
+      - pipeline_name: "staging_*"
+      - pipeline_name: "sandbox_*"
+      - pipeline_name: "test_*"
+
+  # Polling interval for pipeline health checks
+  intervals:
+    health_check_seconds: 60
+    metrics_collection_seconds: 300
+    lineage_refresh_seconds: 900
+
+  # Alert thresholds
+  thresholds:
+    # Pipeline duration exceeds N times the trailing 7-day P95
+    duration_multiplier: 2.0
+    # Consecutive failures before escalating severity
+    consecutive_failures_escalate: 3
+    # Data freshness: alert if target table not updated within this window
+    freshness_staleness_minutes: 120
+    # Row count anomaly: alert if row count deviates more than this from
+    # the trailing 7-day average (as a fraction)
+    row_count_deviation_fraction: 0.5
+    # Schema drift: alert on any detected column add/drop/type-change
+    schema_drift_alert: true
+
+# -----------------------------------------------------------------------------
+# Incident Severity Classification
+# -----------------------------------------------------------------------------
+# Severity is determined by a combination of SLA tier, downstream consumer
+# count, and data classification. The highest applicable severity wins.
+# -----------------------------------------------------------------------------
+severity_classification:
+  rules:
+    - name: "critical_sla_breach"
+      description: "Pipeline serves a platinum-SLA consumer and has failed"
+      conditions:
+        sla_tier: "platinum"
+        pipeline_state: "failed"
+      severity: "P1"
+
+    - name: "high_sla_breach"
+      description: "Pipeline serves a gold-SLA consumer and has failed"
+      conditions:
+        sla_tier: "gold"
+        pipeline_state: "failed"
+      severity: "P2"
+
+    - name: "pii_pipeline_failure"
+      description: "Pipeline processing PII/PHI data has failed"
+      conditions:
+        data_classification:
+          - "pii"
+          - "phi"
+          - "confidential"
+        pipeline_state: "failed"
+      severity: "P2"
+
+    - name: "high_fanout_failure"
+      description: "Pipeline with 5+ downstream consumers has failed"
+      conditions:
+        downstream_consumer_count_gte: 5
+        pipeline_state: "failed"
+      severity: "P2"
+
+    - name: "standard_failure"
+      description: "Pipeline serving silver-SLA consumers has failed"
+      conditions:
+        sla_tier: "silver"
+        pipeline_state: "failed"
+      severity: "P3"
+
+    - name: "low_priority_failure"
+      description: "Pipeline serving bronze-SLA consumers or internal-only"
+      conditions:
+        sla_tier: "bronze"
+        pipeline_state: "failed"
+      severity: "P4"
+
+    - name: "data_quality_violation"
+      description: "DLT expectations violated but pipeline did not fail"
+      conditions:
+        expectation_violation: true
+        pipeline_state: "running"
+      severity: "P3"
+
+    - name: "performance_degradation"
+      description: "Pipeline running but significantly slower than baseline"
+      conditions:
+        duration_exceeded_threshold: true
+        pipeline_state: "running"
+      severity: "P4"
+
+# -----------------------------------------------------------------------------
+# Auto-Remediation Policy
+# -----------------------------------------------------------------------------
+# CONSERVATIVE DEFAULTS: Every fix type requires human approval. ZeroOps will
+# propose fixes, validate them in a test environment, and present the proposal
+# to a human approver. No fix is applied without explicit approval.
+#
+# Over time (Week 3+), low-risk fix types may be promoted to auto-approve
+# after establishing a track record of safe proposals.
+# -----------------------------------------------------------------------------
+remediation_policy:
+  global_settings:
+    # Master switch: when false, ZeroOps cannot apply any fix even if
+    # individual fix types are set to auto_approve
+    auto_remediation_enabled: false
+    # All proposed fixes must be validated in a test environment first
+    require_test_validation: true
+    # Maximum number of auto-approved remediations per hour (safety valve)
+    max_auto_remediations_per_hour: 0
+    # Cooldown between remediation attempts on the same pipeline
+    cooldown_between_attempts_minutes: 30
+
+  fix_types:
+    retry_transient_failure:
+      description: "Retry pipeline after transient infrastructure error"
+      requires_approval: true
+      risk_level: "low"
+      # After Week 3, this can be promoted to auto-approve with:
+      # requires_approval: false
+      # min_track_record_approvals: 10
+
+    increase_cluster_size:
+      description: "Scale up cluster for OOM or compute timeout"
+      requires_approval: true
+      risk_level: "medium"
+
+    schema_evolution_allow:
+      description: "Accept additive schema changes (new nullable columns)"
+      requires_approval: true
+      risk_level: "medium"
+
+    checkpoint_reset:
+      description: "Reset streaming checkpoint to recover from corruption"
+      requires_approval: true
+      risk_level: "high"
+
+    source_failover:
+      description: "Switch to backup source when primary is unavailable"
+      requires_approval: true
+      risk_level: "high"
+
+    permission_grant:
+      description: "Request permission grants for access denied errors"
+      requires_approval: true
+      risk_level: "high"
+
+    dq_rule_adjust:
+      description: "Adjust data quality thresholds after validated analysis"
+      requires_approval: true
+      risk_level: "high"
+
+    rollback_pipeline_version:
+      description: "Roll back to previous pipeline definition version"
+      requires_approval: true
+      risk_level: "critical"
+
+# -----------------------------------------------------------------------------
+# Escalation Tiers
+# -----------------------------------------------------------------------------
+# Every incident follows this flow:
+#   1. ZeroOps detects and classifies the incident
+#   2. ZeroOps proposes a fix (if applicable)
+#   3. ZeroOps validates the fix in the test environment
+#   4. Proposal sent to the appropriate approver
+#   5. Human reviews and approves/rejects
+#   6. If approved, ZeroOps applies the fix
+#   7. ZeroOps monitors the fix for regression
+# -----------------------------------------------------------------------------
+escalation:
+  tiers:
+    - tier: 1
+      name: "ZeroOps Automated Triage"
+      description: "ZeroOps detects, classifies, and proposes a fix"
+      actions:
+        - "classify_incident"
+        - "trace_root_cause_via_lineage"
+        - "propose_fix"
+        - "validate_fix_in_test_env"
+      auto: true
+      timeout_minutes: 10
+
+    - tier: 2
+      name: "Engineer Review"
+      description: "On-call data engineer reviews the ZeroOps proposal"
+      actions:
+        - "review_proposed_fix"
+        - "approve_or_reject"
+        - "provide_alternative_fix"
+      auto: false
+      timeout_minutes: null  # Governed by SLA response time for severity
+
+    - tier: 3
+      name: "Senior Engineer / Tech Lead"
+      description: "Escalation for rejected proposals or complex incidents"
+      actions:
+        - "deep_dive_investigation"
+        - "manual_remediation"
+        - "architecture_review"
+      auto: false
+      timeout_minutes: null
+
+    - tier: 4
+      name: "Platform Team / Management"
+      description: "Systemic issues, repeated failures, or SLA breach risk"
+      actions:
+        - "incident_commander_assigned"
+        - "cross_team_coordination"
+        - "customer_communication"
+      auto: false
+      timeout_minutes: null
+
+  # Automatic escalation rules
+  auto_escalation:
+    - from_tier: 2
+      to_tier: 3
+      condition: "no_response_within_sla"
+    - from_tier: 2
+      to_tier: 3
+      condition: "fix_rejected_twice"
+    - from_tier: 3
+      to_tier: 4
+      condition: "incident_duration_exceeds_4_hours"
+    - from_tier: 3
+      to_tier: 4
+      condition: "sla_breach_imminent"
+
+# -----------------------------------------------------------------------------
+# Notification Channels
+# -----------------------------------------------------------------------------
+notifications:
+  channels:
+    slack:
+      enabled: true
+      webhook_url: "${SLACK_ZEROOPS_WEBHOOK_URL}"
+      default_channel: "#data-ops-alerts"
+      severity_routing:
+        P1: "#data-ops-p1-critical"
+        P2: "#data-ops-alerts"
+        P3: "#data-ops-alerts"
+        P4: "#data-ops-low-priority"
+      mention_on_call:
+        P1: true
+        P2: true
+        P3: false
+        P4: false
+
+    email:
+      enabled: true
+      smtp_host: "${SMTP_HOST}"
+      smtp_port: 587
+      from_address: "zeroops@${COMPANY_DOMAIN}"
+      severity_routing:
+        P1:
+          - "data-oncall@${COMPANY_DOMAIN}"
+          - "engineering-leads@${COMPANY_DOMAIN}"
+        P2:
+          - "data-oncall@${COMPANY_DOMAIN}"
+        P3:
+          - "data-team@${COMPANY_DOMAIN}"
+        P4: []  # No email for P4; Slack only
+
+    pagerduty:
+      enabled: false  # Enable after initial stabilization
+      api_key: "${PAGERDUTY_API_KEY}"
+      routing_key: "${PAGERDUTY_ROUTING_KEY}"
+      severity_mapping:
+        P1: "critical"
+        P2: "error"
+        P3: "warning"
+        P4: "info"
+
+  # Notification preferences
+  preferences:
+    # Include ZeroOps proposed fix in the notification body
+    include_proposed_fix: true
+    # Include Unity Catalog lineage trace in the notification
+    include_lineage_trace: true
+    # Include link to the test validation results
+    include_test_validation_link: true
+    # Suppress duplicate notifications within this window
+    dedup_window_minutes: 15
+
+# -----------------------------------------------------------------------------
+# Maintenance Windows
+# -----------------------------------------------------------------------------
+# Suppress alerts during planned downtime. ZeroOps continues monitoring but
+# does not fire notifications or propose fixes for pipelines covered by an
+# active maintenance window.
+# -----------------------------------------------------------------------------
+maintenance_windows:
+  definitions:
+    - name: "weekly_platform_maintenance"
+      description: "Weekly Databricks workspace maintenance window"
+      schedule:
+        day_of_week: "sunday"
+        start_utc: "02:00"
+        end_utc: "06:00"
+      scope:
+        pipelines: "all"
+      suppress_alerts: true
+      suppress_remediation: true
+
+    - name: "monthly_schema_migration"
+      description: "Monthly schema migration window for controlled evolution"
+      schedule:
+        day_of_month: 1
+        start_utc: "00:00"
+        end_utc: "04:00"
+      scope:
+        pipelines:
+          - "prod_ingestion_*"
+          - "prod_transform_*"
+      suppress_alerts: true
+      suppress_remediation: true
+
+  # Ad-hoc maintenance windows can be created via API or CLI:
+  # databricks zeroops maintenance create --start "2026-07-10T02:00Z" \
+  #   --end "2026-07-10T06:00Z" --scope "prod_ingestion_orders" \
+  #   --reason "Upstream provider schema migration"
+
+# -----------------------------------------------------------------------------
+# Test Environment Configuration
+# -----------------------------------------------------------------------------
+# ZeroOps validates all proposed fixes in a shallow-clone test environment
+# before presenting them for human approval.
+# -----------------------------------------------------------------------------
+test_environment:
+  # Catalog and schema for ZeroOps test clones
+  test_catalog: "ops_zeroops_test"
+  test_schema_prefix: "fix_validation_"
+  # Auto-cleanup test schemas older than this
+  cleanup_after_hours: 24
+  # Compute cluster for test validation runs
+  compute:
+    cluster_policy: "zeroops-validation"
+    node_type: "Standard_DS3_v2"
+    min_workers: 1
+    max_workers: 4
+    autotermination_minutes: 30
+
+# -----------------------------------------------------------------------------
+# Audit and Compliance
+# -----------------------------------------------------------------------------
+audit:
+  # Log all ZeroOps actions to Unity Catalog system tables
+  log_to_unity_catalog: true
+  # Retain audit logs for this many days
+  retention_days: 365
+  # Record every proposal, approval/rejection, and applied fix
+  events_captured:
+    - "incident_detected"
+    - "incident_classified"
+    - "lineage_trace_completed"
+    - "fix_proposed"
+    - "test_validation_started"
+    - "test_validation_completed"
+    - "approval_requested"
+    - "fix_approved"
+    - "fix_rejected"
+    - "fix_applied"
+    - "fix_rolled_back"
+    - "escalation_triggered"

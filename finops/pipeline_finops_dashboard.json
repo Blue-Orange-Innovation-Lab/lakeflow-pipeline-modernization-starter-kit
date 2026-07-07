@@ -1,0 +1,181 @@
+{
+  "name": "Lakeflow Pipeline FinOps Dashboard",
+  "description": "Comprehensive cost visibility for Lakeflow (DLT) pipelines: spend trends, team attribution, efficiency metrics, anomaly detection, and idle pipeline identification. Powered by Databricks System Tables.",
+  "tags": ["finops", "lakeflow", "dlt", "pipeline-cost", "cost-attribution"],
+  "refresh_interval": "1h",
+  "warehouse_id": "${var.warehouse_id}",
+  "panels": [
+    {
+      "id": "total_pipeline_spend_trend",
+      "title": "Total Pipeline Spend Trend (30/60/90d Rolling)",
+      "description": "Daily total Lakeflow pipeline spend with 30-, 60-, and 90-day rolling averages for budget planning and trend analysis.",
+      "position": {"row": 0, "col": 0, "width": 6, "height": 4},
+      "sql_query": "WITH daily_spend AS (\n  SELECT\n    u.usage_date,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS total_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 90)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_date\n),\ntrend AS (\n  SELECT\n    usage_date,\n    total_cost_usd,\n    AVG(total_cost_usd) OVER (ORDER BY usage_date ROWS BETWEEN 29 PRECEDING AND CURRENT ROW) AS rolling_30d_avg,\n    AVG(total_cost_usd) OVER (ORDER BY usage_date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS rolling_60d_avg,\n    AVG(total_cost_usd) OVER (ORDER BY usage_date ROWS BETWEEN 89 PRECEDING AND CURRENT ROW) AS rolling_90d_avg\n  FROM daily_spend\n)\nSELECT * FROM trend\nORDER BY usage_date",
+      "visualization_config": {
+        "type": "line",
+        "x_axis": {"field": "usage_date", "label": "Date", "type": "temporal"},
+        "y_axis": {"label": "Cost (USD)", "format": "$,.0f"},
+        "series": [
+          {"field": "total_cost_usd", "label": "Daily Spend", "color": "#2196F3", "style": "solid"},
+          {"field": "rolling_30d_avg", "label": "30d Avg", "color": "#FF9800", "style": "dashed"},
+          {"field": "rolling_60d_avg", "label": "60d Avg", "color": "#9C27B0", "style": "dashed"},
+          {"field": "rolling_90d_avg", "label": "90d Avg", "color": "#4CAF50", "style": "dashed"}
+        ],
+        "forecast": {
+          "enabled": true,
+          "periods": 14,
+          "method": "linear",
+          "confidence_interval": 0.95,
+          "color": "#E0E0E0",
+          "style": "dotted"
+        }
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "cost_by_pipeline_top10",
+      "title": "Cost by Pipeline (Top 10)",
+      "description": "Top 10 most expensive Lakeflow pipelines by total 30-day spend, shown as a horizontal bar chart for quick identification of cost drivers.",
+      "position": {"row": 0, "col": 6, "width": 6, "height": 4},
+      "sql_query": "WITH pipeline_metadata AS (\n  SELECT DISTINCT\n    pipeline_id,\n    FIRST_VALUE(pipeline_name) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY timestamp DESC\n    ) AS pipeline_name\n  FROM system.lakeflow.pipeline_events\n  WHERE pipeline_name IS NOT NULL\n),\npipeline_cost AS (\n  SELECT\n    u.usage_metadata.dlt_pipeline_id AS pipeline_id,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS total_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 30)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_metadata.dlt_pipeline_id\n)\nSELECT\n  COALESCE(pm.pipeline_name, 'unknown-' || pc.pipeline_id) AS pipeline_name,\n  ROUND(pc.total_cost_usd, 2) AS total_cost_usd\nFROM pipeline_cost pc\nLEFT JOIN pipeline_metadata pm ON pc.pipeline_id = pm.pipeline_id\nORDER BY pc.total_cost_usd DESC\nLIMIT 10",
+      "visualization_config": {
+        "type": "bar",
+        "orientation": "horizontal",
+        "x_axis": {"field": "total_cost_usd", "label": "Cost (USD)", "format": "$,.0f"},
+        "y_axis": {"field": "pipeline_name", "label": "Pipeline"},
+        "color": "#1E88E5",
+        "palette": ["#1E88E5", "#43A047", "#FB8C00", "#8E24AA", "#E53935", "#00ACC1", "#7CB342", "#F4511E", "#546E7A", "#5C6BC0"]
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "cost_by_team",
+      "title": "Cost by Team",
+      "description": "Pipeline spend distribution across teams, derived from Unity Catalog cluster tags. Helps identify which teams drive the most pipeline cost.",
+      "position": {"row": 4, "col": 0, "width": 4, "height": 4},
+      "sql_query": "WITH cluster_tags AS (\n  SELECT\n    cluster_id,\n    COALESCE(custom_tags['team'], custom_tags['Team'], custom_tags['TEAM'], 'untagged') AS team\n  FROM system.compute.clusters\n),\nteam_cost AS (\n  SELECT\n    COALESCE(ct.team, 'untagged') AS team,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS total_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.compute.clusters c\n    ON u.usage_metadata.cluster_id = c.cluster_id\n  LEFT JOIN cluster_tags ct\n    ON u.usage_metadata.cluster_id = ct.cluster_id\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 30)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY COALESCE(ct.team, 'untagged')\n)\nSELECT\n  team,\n  ROUND(total_cost_usd, 2) AS total_cost_usd\nFROM team_cost\nORDER BY total_cost_usd DESC",
+      "visualization_config": {
+        "type": "donut",
+        "category_field": "team",
+        "value_field": "total_cost_usd",
+        "label_format": "{category}: ${value:$,.0f} ({percent:.1%})",
+        "inner_radius": 0.55,
+        "palette": [
+          "#1565C0", "#2E7D32", "#E65100", "#6A1B9A",
+          "#C62828", "#00838F", "#7CB342", "#F4511E"
+        ]
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "cost_per_record_trend",
+      "title": "Cost per Record Trend",
+      "description": "Pipeline efficiency metric showing the cost per record processed over time, with 7-day rolling average for trend smoothing.",
+      "position": {"row": 4, "col": 4, "width": 4, "height": 4},
+      "sql_query": "WITH daily_cost AS (\n  SELECT\n    u.usage_date,\n    u.usage_metadata.dlt_pipeline_id AS pipeline_id,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS daily_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 90)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_date, u.usage_metadata.dlt_pipeline_id\n),\ndaily_records AS (\n  SELECT\n    pipeline_id,\n    DATE(timestamp) AS event_date,\n    SUM(\n      COALESCE(\n        details:flow_progress:data_quality:output_records,\n        details:flow_progress:rows_written,\n        0\n      )\n    ) AS records_processed\n  FROM system.lakeflow.pipeline_events\n  WHERE event_type = 'flow_progress'\n    AND DATE(timestamp) >= DATE_SUB(CURRENT_DATE(), 90)\n  GROUP BY pipeline_id, DATE(timestamp)\n),\naggregated AS (\n  SELECT\n    dc.usage_date,\n    SUM(dc.daily_cost_usd) AS total_cost_usd,\n    SUM(COALESCE(dr.records_processed, 0)) AS total_records\n  FROM daily_cost dc\n  LEFT JOIN daily_records dr\n    ON dc.pipeline_id = dr.pipeline_id\n    AND dc.usage_date = dr.event_date\n  GROUP BY dc.usage_date\n),\nwith_rolling AS (\n  SELECT\n    usage_date,\n    ROUND(total_cost_usd / NULLIF(total_records, 0), 8) AS cost_per_record,\n    ROUND(\n      SUM(total_cost_usd) OVER (ORDER BY usage_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)\n      / NULLIF(\n        SUM(total_records) OVER (ORDER BY usage_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW),\n        0\n      ),\n      8\n    ) AS rolling_7d_cost_per_record\n  FROM aggregated\n)\nSELECT * FROM with_rolling\nWHERE cost_per_record IS NOT NULL\nORDER BY usage_date",
+      "visualization_config": {
+        "type": "line",
+        "x_axis": {"field": "usage_date", "label": "Date", "type": "temporal"},
+        "y_axis": {"label": "Cost per Record (USD)", "format": "$.6f"},
+        "series": [
+          {"field": "cost_per_record", "label": "Daily Cost/Record", "color": "#2196F3", "style": "solid"},
+          {"field": "rolling_7d_cost_per_record", "label": "7d Avg", "color": "#FF9800", "style": "dashed"}
+        ],
+        "area_fill": true,
+        "fill_opacity": 0.1
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "anomaly_timeline",
+      "title": "Anomaly Timeline",
+      "description": "Scatter plot of detected cost anomalies across all pipelines, colored by severity (CRITICAL in red, WARNING in amber). Size indicates the z-score magnitude.",
+      "position": {"row": 4, "col": 8, "width": 4, "height": 4},
+      "sql_query": "WITH base_usage AS (\n  SELECT\n    u.usage_date,\n    u.usage_metadata.dlt_pipeline_id AS pipeline_id,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS daily_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 120)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_date, u.usage_metadata.dlt_pipeline_id\n),\npipeline_metadata AS (\n  SELECT DISTINCT\n    pipeline_id,\n    FIRST_VALUE(pipeline_name) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY timestamp DESC\n    ) AS pipeline_name\n  FROM system.lakeflow.pipeline_events\n  WHERE pipeline_name IS NOT NULL\n),\nstats AS (\n  SELECT\n    pipeline_id,\n    usage_date,\n    daily_cost_usd,\n    AVG(daily_cost_usd) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY usage_date\n      ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING\n    ) AS rolling_mean,\n    STDDEV(daily_cost_usd) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY usage_date\n      ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING\n    ) AS rolling_stddev\n  FROM base_usage\n),\nanomalies AS (\n  SELECT\n    s.pipeline_id,\n    s.usage_date,\n    s.daily_cost_usd,\n    ROUND((s.daily_cost_usd - s.rolling_mean) / NULLIF(s.rolling_stddev, 0), 2) AS z_score,\n    CASE\n      WHEN s.daily_cost_usd > s.rolling_mean + 3 * s.rolling_stddev THEN 'CRITICAL'\n      WHEN s.daily_cost_usd > s.rolling_mean + 2 * s.rolling_stddev THEN 'WARNING'\n      ELSE NULL\n    END AS severity\n  FROM stats s\n  WHERE s.usage_date >= DATE_SUB(CURRENT_DATE(), 90)\n    AND s.rolling_stddev IS NOT NULL\n)\nSELECT\n  a.usage_date,\n  COALESCE(pm.pipeline_name, 'unknown-' || a.pipeline_id) AS pipeline_name,\n  ROUND(a.daily_cost_usd, 2) AS daily_cost_usd,\n  a.z_score,\n  a.severity\nFROM anomalies a\nLEFT JOIN pipeline_metadata pm ON a.pipeline_id = pm.pipeline_id\nWHERE a.severity IS NOT NULL\nORDER BY a.usage_date DESC, a.z_score DESC",
+      "visualization_config": {
+        "type": "scatter",
+        "x_axis": {"field": "usage_date", "label": "Date", "type": "temporal"},
+        "y_axis": {"field": "daily_cost_usd", "label": "Cost (USD)", "format": "$,.0f"},
+        "size_field": "z_score",
+        "size_range": [4, 20],
+        "color_field": "severity",
+        "color_map": {
+          "CRITICAL": "#E53935",
+          "WARNING": "#FFB300"
+        },
+        "tooltip_fields": ["pipeline_name", "daily_cost_usd", "z_score", "severity"]
+      },
+      "refresh_interval": "30m"
+    },
+    {
+      "id": "pipeline_cost_breakdown",
+      "title": "Pipeline Cost Breakdown (Compute vs Storage vs Network)",
+      "description": "Stacked bar chart showing the cost composition of the top 10 pipelines, broken down by compute, storage, and network categories.",
+      "position": {"row": 8, "col": 0, "width": 6, "height": 4},
+      "sql_query": "WITH pipeline_metadata AS (\n  SELECT DISTINCT\n    pipeline_id,\n    FIRST_VALUE(pipeline_name) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY timestamp DESC\n    ) AS pipeline_name\n  FROM system.lakeflow.pipeline_events\n  WHERE pipeline_name IS NOT NULL\n),\ncategorized AS (\n  SELECT\n    u.usage_metadata.dlt_pipeline_id AS pipeline_id,\n    CASE\n      WHEN u.sku_name LIKE '%COMPUTE%' OR u.sku_name LIKE '%ALL_PURPOSE%' THEN 'Compute'\n      WHEN u.sku_name LIKE '%STORAGE%' THEN 'Storage'\n      WHEN u.sku_name LIKE '%NETWORK%' OR u.sku_name LIKE '%EGRESS%' THEN 'Network'\n      ELSE 'Other'\n    END AS cost_category,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS category_cost_usd\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 30)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_metadata.dlt_pipeline_id, cost_category\n),\ntop_pipelines AS (\n  SELECT pipeline_id, SUM(category_cost_usd) AS total_cost\n  FROM categorized\n  GROUP BY pipeline_id\n  ORDER BY total_cost DESC\n  LIMIT 10\n)\nSELECT\n  COALESCE(pm.pipeline_name, 'unknown-' || c.pipeline_id) AS pipeline_name,\n  c.cost_category,\n  ROUND(c.category_cost_usd, 2) AS category_cost_usd\nFROM categorized c\nINNER JOIN top_pipelines tp ON c.pipeline_id = tp.pipeline_id\nLEFT JOIN pipeline_metadata pm ON c.pipeline_id = pm.pipeline_id\nORDER BY tp.total_cost DESC, c.cost_category",
+      "visualization_config": {
+        "type": "bar",
+        "x_axis": {"field": "pipeline_name", "label": "Pipeline"},
+        "y_axis": {"label": "Cost (USD)", "format": "$,.0f"},
+        "color_field": "cost_category",
+        "stacked": true,
+        "palette": ["#1E88E5", "#43A047", "#FB8C00", "#546E7A"]
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "budget_utilization_by_team",
+      "title": "Budget Utilization by Team",
+      "description": "Gauge charts showing month-to-date budget utilization per team, with projected month-end spend based on current burn rate.",
+      "position": {"row": 8, "col": 6, "width": 6, "height": 4},
+      "sql_query": "WITH budgets AS (\n  SELECT budget_key AS team, monthly_budget_usd\n  FROM (VALUES\n    ('data-engineering',  15000.00),\n    ('data-science',      25000.00),\n    ('analytics',         10000.00),\n    ('platform',           8000.00)\n  ) AS t(budget_key, monthly_budget_usd)\n),\ncurrent_month AS (\n  SELECT\n    DATE_TRUNC('month', CURRENT_DATE()) AS month_start,\n    DAY(CURRENT_DATE()) AS days_elapsed,\n    DAY(LAST_DAY(CURRENT_DATE())) AS days_in_month\n),\ncluster_tags AS (\n  SELECT\n    cluster_id,\n    COALESCE(custom_tags['team'], custom_tags['Team'], custom_tags['TEAM'], 'untagged') AS team\n  FROM system.compute.clusters\n),\nteam_spend AS (\n  SELECT\n    COALESCE(ct.team, 'untagged') AS team,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS mtd_spend_usd\n  FROM system.billing.usage u\n  CROSS JOIN current_month cm\n  LEFT JOIN cluster_tags ct ON u.usage_metadata.cluster_id = ct.cluster_id\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= cm.month_start\n    AND u.usage_date <= CURRENT_DATE()\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY COALESCE(ct.team, 'untagged')\n)\nSELECT\n  b.team,\n  b.monthly_budget_usd,\n  ROUND(COALESCE(ts.mtd_spend_usd, 0), 2) AS mtd_spend_usd,\n  ROUND(COALESCE(ts.mtd_spend_usd, 0) / NULLIF(b.monthly_budget_usd, 0) * 100, 1) AS utilization_pct,\n  ROUND(b.monthly_budget_usd - COALESCE(ts.mtd_spend_usd, 0), 2) AS remaining_budget_usd,\n  ROUND(\n    COALESCE(ts.mtd_spend_usd, 0) * cm.days_in_month / NULLIF(cm.days_elapsed, 0),\n    2\n  ) AS projected_month_end_usd,\n  ROUND(\n    (COALESCE(ts.mtd_spend_usd, 0) * cm.days_in_month / NULLIF(cm.days_elapsed, 0))\n    / NULLIF(b.monthly_budget_usd, 0) * 100,\n    1\n  ) AS projected_utilization_pct,\n  CASE\n    WHEN COALESCE(ts.mtd_spend_usd, 0) >= b.monthly_budget_usd THEN 'OVER_BUDGET'\n    WHEN (COALESCE(ts.mtd_spend_usd, 0) * cm.days_in_month / NULLIF(cm.days_elapsed, 0)) > b.monthly_budget_usd * 1.1 THEN 'PROJECTED_OVERAGE'\n    WHEN (COALESCE(ts.mtd_spend_usd, 0) * cm.days_in_month / NULLIF(cm.days_elapsed, 0)) > b.monthly_budget_usd * 0.9 THEN 'AT_RISK'\n    ELSE 'ON_TRACK'\n  END AS budget_status\nFROM budgets b\nCROSS JOIN current_month cm\nLEFT JOIN team_spend ts ON b.team = ts.team\nORDER BY utilization_pct DESC",
+      "visualization_config": {
+        "type": "gauge",
+        "value_field": "utilization_pct",
+        "category_field": "team",
+        "max_value": 150,
+        "thresholds": [
+          {"value": 70, "color": "#4CAF50", "label": "On Track"},
+          {"value": 90, "color": "#FF9800", "label": "At Risk"},
+          {"value": 110, "color": "#F44336", "label": "Over Budget"}
+        ],
+        "supplemental_fields": [
+          {"field": "mtd_spend_usd", "label": "MTD Spend", "format": "$,.0f"},
+          {"field": "monthly_budget_usd", "label": "Budget", "format": "$,.0f"},
+          {"field": "projected_month_end_usd", "label": "Projected EOM", "format": "$,.0f"},
+          {"field": "budget_status", "label": "Status"}
+        ]
+      },
+      "refresh_interval": "1h"
+    },
+    {
+      "id": "idle_underutilized_pipelines",
+      "title": "Idle / Underutilized Pipelines",
+      "description": "Table of pipelines that have not run recently or show low activity relative to their cost, with actionable recommendations.",
+      "position": {"row": 12, "col": 0, "width": 12, "height": 4},
+      "sql_query": "WITH pipeline_metadata AS (\n  SELECT DISTINCT\n    pipeline_id,\n    FIRST_VALUE(pipeline_name) OVER (\n      PARTITION BY pipeline_id\n      ORDER BY timestamp DESC\n    ) AS pipeline_name\n  FROM system.lakeflow.pipeline_events\n  WHERE pipeline_name IS NOT NULL\n),\npipeline_cost AS (\n  SELECT\n    u.usage_metadata.dlt_pipeline_id AS pipeline_id,\n    SUM(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS total_cost_90d_usd,\n    AVG(\n      CASE\n        WHEN u.usage_unit = 'DOLLARS' THEN u.usage_quantity\n        ELSE u.usage_quantity * COALESCE(p.pricing.default, 0)\n      END\n    ) AS avg_daily_cost_usd,\n    COUNT(DISTINCT u.usage_date) AS active_days\n  FROM system.billing.usage u\n  LEFT JOIN system.billing.list_prices p\n    ON u.sku_name = p.sku_name\n    AND p.price_start_time = (\n      SELECT MAX(price_start_time)\n      FROM system.billing.list_prices lp2\n      WHERE lp2.sku_name = p.sku_name\n    )\n  WHERE u.usage_date >= DATE_SUB(CURRENT_DATE(), 90)\n    AND (\n      u.sku_name LIKE '%DLT%'\n      OR u.sku_name LIKE '%DELTA_LIVE_TABLES%'\n      OR u.sku_name LIKE '%PIPELINES%'\n    )\n  GROUP BY u.usage_metadata.dlt_pipeline_id\n),\nlast_run AS (\n  SELECT\n    pipeline_id,\n    MAX(DATE(timestamp)) AS last_run_date\n  FROM system.lakeflow.pipeline_events\n  WHERE event_type = 'update_progress'\n  GROUP BY pipeline_id\n)\nSELECT\n  COALESCE(pm.pipeline_name, 'unknown-' || pc.pipeline_id) AS pipeline_name,\n  pc.pipeline_id,\n  lr.last_run_date,\n  DATEDIFF(CURRENT_DATE(), lr.last_run_date) AS days_since_last_run,\n  ROUND(pc.total_cost_90d_usd, 2) AS total_cost_90d_usd,\n  ROUND(pc.avg_daily_cost_usd, 2) AS avg_daily_cost_usd,\n  pc.active_days,\n  CASE\n    WHEN lr.last_run_date IS NULL OR DATEDIFF(CURRENT_DATE(), lr.last_run_date) > 30\n      THEN 'DECOMMISSION - No runs in 30+ days'\n    WHEN DATEDIFF(CURRENT_DATE(), lr.last_run_date) > 14\n      THEN 'REVIEW - No runs in 14+ days'\n    WHEN pc.active_days < 10 AND pc.total_cost_90d_usd > 100\n      THEN 'OPTIMIZE - Low activity, high cost'\n    ELSE 'ACTIVE'\n  END AS recommendation\nFROM pipeline_cost pc\nLEFT JOIN last_run lr ON pc.pipeline_id = lr.pipeline_id\nLEFT JOIN pipeline_metadata pm ON pc.pipeline_id = pm.pipeline_id\nWHERE (\n  lr.last_run_date IS NULL\n  OR DATEDIFF(CURRENT_DATE(), lr.last_run_date) > 14\n  OR (pc.active_days < 10 AND pc.total_cost_90d_usd > 100)\n)\nORDER BY\n  CASE\n    WHEN lr.last_run_date IS NULL OR DATEDIFF(CURRENT_DATE(), lr.last_run_date) > 30 THEN 1\n    WHEN DATEDIFF(CURRENT_DATE(), lr.last_run_date) > 14 THEN 2\n    WHEN pc.active_days < 10 AND pc.total_cost_90d_usd > 100 THEN 3\n    ELSE 4\n  END,\n  pc.total_cost_90d_usd DESC",
+      "visualization_config": {
+        "type": "table",
+        "columns": [
+          {"field": "pipeline_name", "label": "Pipeline", "width": 220},
+          {"field": "last_run_date", "label": "Last Run", "width": 110},
+          {"field": "days_since_last_run", "label": "Days Idle", "width": 90},
+          {"field": "total_cost_90d_usd", "label": "90d Cost (USD)", "format": "$,.2f", "width": 130},
+          {"field": "avg_daily_cost_usd", "label": "Avg Daily ($)", "format": "$,.2f", "width": 110},
+          {"field": "active_days", "label": "Active Days", "width": 90},
+          {"field": "recommendation", "label": "Recommendation", "width": 260}
+        ],
+        "conditional_formatting": {
+          "field": "recommendation",
+          "rules": [
+            {"value": "DECOMMISSION", "match": "contains", "background_color": "#FFCDD2", "text_color": "#B71C1C"},
+            {"value": "REVIEW", "match": "contains", "background_color": "#FFF9C4", "text_color": "#F57F17"},
+            {"value": "OPTIMIZE", "match": "contains", "background_color": "#E3F2FD", "text_color": "#1565C0"},
+            {"value": "ACTIVE", "match": "contains", "background_color": "#E8F5E9", "text_color": "#2E7D32"}
+          ]
+        }
+      },
+      "refresh_interval": "1h"
+    }
+  ]
+}

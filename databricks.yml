@@ -1,0 +1,209 @@
+# Databricks Asset Bundle configuration for the
+# Lakeflow Pipeline Modernization Starter Kit
+#
+# A Brickbuilder Accelerator by Blue Orange Digital
+# https://www.blueorange.digital
+
+bundle:
+  name: lakeflow-pipeline-modernization-starter-kit
+  tags:
+    project: lakeflow-pipeline-modernization
+    framework: brickbuilder
+    accelerator: pipeline-modernization
+    vendor: blue-orange-digital
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for pipeline tables and views
+    default: lakeflow
+  schema:
+    description: Schema within the catalog for pipeline assets
+    default: pipeline_modernization
+  warehouse_id:
+    description: SQL warehouse ID for queries and dashboards
+  notification_email:
+    description: Email address for pipeline failure and anomaly alerts
+
+workspace:
+  root_path: /Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+resources:
+
+  # ---------------------------------------------------------------------------
+  # SQL Queries
+  # ---------------------------------------------------------------------------
+
+  queries:
+    pipeline_cost_attribution:
+      display_name: "[Lakeflow] Pipeline Cost Attribution"
+      description: >
+        Attributes compute and storage costs to individual Lakeflow pipelines
+        using system table billing records joined against pipeline metadata.
+      warehouse_id: ${var.warehouse_id}
+      query: pipelines cost attribution query
+      parent_path: ${workspace.root_path}/queries
+
+    cost_anomaly_detection:
+      display_name: "[Lakeflow] Cost Anomaly Detection"
+      description: >
+        Detects cost anomalies by comparing rolling 7-day averages against
+        configurable thresholds per pipeline. Flags regressions early.
+      warehouse_id: ${var.warehouse_id}
+      query: cost anomaly detection query
+      parent_path: ${workspace.root_path}/queries
+
+    audit_log_pipeline_events:
+      display_name: "[Lakeflow] Audit Log — Pipeline Events"
+      description: >
+        Surfaces pipeline lifecycle events from Unity Catalog audit logs,
+        including create, update, delete, and permission change actions.
+      warehouse_id: ${var.warehouse_id}
+      query: audit log pipeline events query
+      parent_path: ${workspace.root_path}/queries
+
+  # ---------------------------------------------------------------------------
+  # Dashboards
+  # ---------------------------------------------------------------------------
+
+  dashboards:
+    pipeline_finops:
+      display_name: "[Lakeflow] Pipeline FinOps Dashboard"
+      description: >
+        Executive-level cost visibility across all Lakeflow pipelines. Shows
+        spend-per-pipeline, cost trends, anomaly alerts, and optimization
+        recommendations.
+      warehouse_id: ${var.warehouse_id}
+      file_path: ./finops/pipeline_finops_dashboard.lvdash.json
+
+    dq_health_monitoring:
+      display_name: "[Lakeflow] Data Quality Health Monitoring"
+      description: >
+        Monitors data quality expectations across Bronze, Silver, and Gold
+        layers. Tracks pass/fail rates, expectation drift, and quarantine
+        volume over time.
+      warehouse_id: ${var.warehouse_id}
+      file_path: ./data_quality/dq_health_dashboard.lvdash.json
+
+  # ---------------------------------------------------------------------------
+  # Lakeflow Pipelines
+  # ---------------------------------------------------------------------------
+
+  pipelines:
+
+    medallion:
+      name: "[Lakeflow] Medallion Architecture — Bronze to Gold"
+      target: ${var.catalog}.${var.schema}
+      libraries:
+        - notebook:
+            path: ./pipelines/medallion_pipeline.py
+      configuration:
+        catalog: ${var.catalog}
+        schema: ${var.schema}
+      continuous: false
+      channel: CURRENT
+      photon: true
+      tags:
+        pattern: medallion
+        layer: bronze-silver-gold
+
+    scd_type2:
+      name: "[Lakeflow] SCD Type 2 — Slowly Changing Dimensions"
+      target: ${var.catalog}.${var.schema}
+      libraries:
+        - notebook:
+            path: ./pipelines/scd_type2_pipeline.py
+      configuration:
+        catalog: ${var.catalog}
+        schema: ${var.schema}
+      continuous: false
+      channel: CURRENT
+      photon: true
+      tags:
+        pattern: scd-type2
+        layer: silver
+
+    cdc_streaming:
+      name: "[Lakeflow] CDC Streaming — Change Data Capture"
+      target: ${var.catalog}.${var.schema}
+      libraries:
+        - notebook:
+            path: ./pipelines/cdc_streaming_pipeline.py
+      configuration:
+        catalog: ${var.catalog}
+        schema: ${var.schema}
+      continuous: true
+      channel: CURRENT
+      photon: true
+      tags:
+        pattern: cdc
+        layer: bronze-silver
+
+    snapshot_backfill:
+      name: "[Lakeflow] Snapshot Backfill — Historical Load"
+      target: ${var.catalog}.${var.schema}
+      libraries:
+        - notebook:
+            path: ./pipelines/snapshot_backfill_pipeline.py
+      configuration:
+        catalog: ${var.catalog}
+        schema: ${var.schema}
+      continuous: false
+      channel: CURRENT
+      photon: true
+      tags:
+        pattern: snapshot-backfill
+        layer: bronze
+
+    streaming_zerobus:
+      name: "[Lakeflow] Streaming Zerobus — Event-Driven Ingestion"
+      target: ${var.catalog}.${var.schema}
+      libraries:
+        - notebook:
+            path: ./pipelines/streaming_zerobus_pipeline.py
+      configuration:
+        catalog: ${var.catalog}
+        schema: ${var.schema}
+      continuous: true
+      channel: CURRENT
+      photon: true
+      tags:
+        pattern: streaming-zerobus
+        layer: bronze
+
+# =============================================================================
+# Deployment Targets
+# =============================================================================
+
+targets:
+
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog: lakeflow_dev
+      schema: pipeline_modernization
+    workspace:
+      root_path: /Users/${workspace.current_user.userName}/.bundle/${bundle.name}/dev
+    tags:
+      environment: development
+
+  staging:
+    variables:
+      catalog: lakeflow_staging
+      schema: pipeline_modernization
+    workspace:
+      root_path: /Shared/.bundle/${bundle.name}/staging
+    tags:
+      environment: staging
+
+  prod:
+    mode: production
+    variables:
+      catalog: lakeflow
+      schema: pipeline_modernization
+    workspace:
+      root_path: /Shared/.bundle/${bundle.name}/prod
+    run_as:
+      service_principal_name: lakeflow-pipeline-modernization-sp
+    tags:
+      environment: production

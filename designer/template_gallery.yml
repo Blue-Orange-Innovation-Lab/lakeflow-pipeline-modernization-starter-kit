@@ -1,0 +1,511 @@
+# ============================================================================
+# Lakeflow Designer Template Gallery
+# ============================================================================
+# Pre-approved pipeline templates for business analysts using Lakeflow Designer.
+# Each template defines permitted data sources, required quality gates, output
+# destinations, and governance metadata. Analysts select a template, fill in
+# parameters, and submit for lightweight review before production promotion.
+#
+# Maintained by: Platform Engineering
+# Last reviewed: 2026-07-01
+# Review cadence: Quarterly
+# ============================================================================
+
+templates:
+
+  # --------------------------------------------------------------------------
+  # 1. Reporting Aggregation
+  # --------------------------------------------------------------------------
+  - name: daily_reporting_aggregation
+    description: >
+      Aggregates fact and dimension tables into reporting-ready summary views.
+      Designed for finance, operations, and executive dashboards that require
+      daily-grain metrics with consistent business-rule application.
+    category: reporting_aggregation
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_finance
+      - catalog: enterprise
+        schema: raw_operations
+      - catalog: enterprise
+        schema: curated_dimensions
+    required_expectations:
+      - name: row_count_positive
+        expression: "COUNT(*) > 0"
+        action: fail
+        description: Output must contain at least one row.
+      - name: no_null_keys
+        expression: "SUM(CASE WHEN report_date IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Primary date key must never be null.
+      - name: freshness_check
+        expression: "MAX(report_date) >= CURRENT_DATE - INTERVAL 2 DAYS"
+        action: warn
+        description: Data should be no more than two days stale.
+    output_catalog: analytics
+    output_schema: reporting
+    allowed_transformations:
+      - aggregate
+      - filter
+      - join
+      - add_column
+      - rename_column
+      - cast_type
+    max_pipeline_complexity: 12
+    reviewer_group: data-platform-reviewers
+    governance:
+      owner: finance-data-team
+      approval_date: "2026-06-15"
+      review_cadence: quarterly
+      data_classification: internal
+
+  # --------------------------------------------------------------------------
+  # 2. Customer 360
+  # --------------------------------------------------------------------------
+  - name: customer_360_unified_profile
+    description: >
+      Merges CRM, support, billing, and product-usage data into a single
+      customer profile table. Applies deterministic matching on customer_id
+      and email, then enriches with lifetime-value and churn-risk scores.
+    category: customer_360
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_crm
+      - catalog: enterprise
+        schema: raw_support
+      - catalog: enterprise
+        schema: raw_billing
+      - catalog: enterprise
+        schema: curated_product_usage
+    required_expectations:
+      - name: unique_customer_id
+        expression: "COUNT(DISTINCT customer_id) = COUNT(*)"
+        action: fail
+        description: Each row must represent a unique customer.
+      - name: email_format_valid
+        expression: "SUM(CASE WHEN email NOT RLIKE '^[^@]+@[^@]+\\.[^@]+$' THEN 1 ELSE 0 END) = 0"
+        action: warn
+        description: All email addresses should conform to standard format.
+      - name: no_null_customer_id
+        expression: "SUM(CASE WHEN customer_id IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Customer ID must never be null.
+      - name: pii_masking_applied
+        expression: "SUM(CASE WHEN LENGTH(email_hash) < 16 THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: PII fields must be hashed before landing in output.
+    output_catalog: analytics
+    output_schema: customer
+    allowed_transformations:
+      - join
+      - filter
+      - deduplicate
+      - add_column
+      - rename_column
+      - cast_type
+      - hash_column
+    max_pipeline_complexity: 18
+    reviewer_group: customer-data-stewards
+    governance:
+      owner: customer-analytics-team
+      approval_date: "2026-06-10"
+      review_cadence: quarterly
+      data_classification: confidential
+
+  # --------------------------------------------------------------------------
+  # 3. Product Analytics
+  # --------------------------------------------------------------------------
+  - name: product_event_funnel
+    description: >
+      Transforms raw product-event streams into sessionized funnel metrics.
+      Computes conversion rates, drop-off points, and feature-adoption
+      percentages across configurable funnel step definitions.
+    category: product_analytics
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_events
+      - catalog: enterprise
+        schema: curated_product_usage
+      - catalog: enterprise
+        schema: curated_dimensions
+    required_expectations:
+      - name: event_timestamp_not_null
+        expression: "SUM(CASE WHEN event_timestamp IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every event must have a timestamp.
+      - name: valid_session_id
+        expression: "SUM(CASE WHEN session_id IS NULL OR LENGTH(session_id) < 8 THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Session IDs must be present and valid.
+      - name: conversion_rate_sanity
+        expression: "MAX(conversion_rate) <= 1.0 AND MIN(conversion_rate) >= 0.0"
+        action: warn
+        description: Conversion rates must be between 0 and 1.
+    output_catalog: analytics
+    output_schema: product
+    allowed_transformations:
+      - aggregate
+      - filter
+      - join
+      - window_function
+      - add_column
+      - rename_column
+      - cast_type
+      - sessionize
+    max_pipeline_complexity: 15
+    reviewer_group: product-data-reviewers
+    governance:
+      owner: product-analytics-team
+      approval_date: "2026-06-12"
+      review_cadence: quarterly
+      data_classification: internal
+
+  # --------------------------------------------------------------------------
+  # 4. Financial Reconciliation
+  # --------------------------------------------------------------------------
+  - name: financial_reconciliation
+    description: >
+      Reconciles general-ledger entries against sub-ledger and bank-feed data.
+      Produces a matched/unmatched report with variance calculations,
+      supporting month-end close and audit evidence generation.
+    category: financial_reconciliation
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_finance
+      - catalog: enterprise
+        schema: raw_banking
+      - catalog: enterprise
+        schema: curated_general_ledger
+    required_expectations:
+      - name: balanced_debits_credits
+        expression: "ABS(SUM(debit_amount) - SUM(credit_amount)) < 0.01"
+        action: fail
+        description: Total debits must equal total credits within rounding tolerance.
+      - name: no_null_transaction_id
+        expression: "SUM(CASE WHEN transaction_id IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every row must have a transaction identifier.
+      - name: reconciliation_date_current
+        expression: "MAX(reconciliation_date) >= CURRENT_DATE - INTERVAL 3 DAYS"
+        action: warn
+        description: Reconciliation should cover recent transactions.
+      - name: variance_threshold
+        expression: "SUM(CASE WHEN ABS(variance_amount) > 10000 THEN 1 ELSE 0 END) = 0"
+        action: warn
+        description: Flag any individual variance exceeding 10,000 currency units.
+    output_catalog: finance
+    output_schema: reconciliation
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - add_column
+      - rename_column
+      - cast_type
+      - calculate_variance
+    max_pipeline_complexity: 14
+    reviewer_group: finance-data-stewards
+    governance:
+      owner: finance-data-team
+      approval_date: "2026-06-01"
+      review_cadence: monthly
+      data_classification: restricted
+
+  # --------------------------------------------------------------------------
+  # 5. Marketing Attribution
+  # --------------------------------------------------------------------------
+  - name: multi_touch_attribution
+    description: >
+      Implements multi-touch attribution across marketing channels. Ingests
+      campaign impression, click, and conversion events, then applies
+      configurable attribution models (first-touch, last-touch, linear,
+      time-decay) to allocate revenue credit.
+    category: marketing_attribution
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_marketing
+      - catalog: enterprise
+        schema: raw_events
+      - catalog: enterprise
+        schema: curated_conversions
+    required_expectations:
+      - name: attribution_sums_to_one
+        expression: "ABS(SUM(attribution_weight) - COUNT(DISTINCT conversion_id)) < 0.01"
+        action: fail
+        description: Attribution weights per conversion must sum to 1.0.
+      - name: no_future_conversions
+        expression: "SUM(CASE WHEN conversion_timestamp > CURRENT_TIMESTAMP THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: No conversions should have future timestamps.
+      - name: channel_not_null
+        expression: "SUM(CASE WHEN channel IS NULL THEN 1 ELSE 0 END) = 0"
+        action: warn
+        description: Every touchpoint should have a channel classification.
+    output_catalog: analytics
+    output_schema: marketing
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - window_function
+      - add_column
+      - rename_column
+      - cast_type
+    max_pipeline_complexity: 16
+    reviewer_group: marketing-data-reviewers
+    governance:
+      owner: marketing-analytics-team
+      approval_date: "2026-06-08"
+      review_cadence: quarterly
+      data_classification: internal
+
+  # --------------------------------------------------------------------------
+  # 6. Inventory Tracking
+  # --------------------------------------------------------------------------
+  - name: inventory_snapshot_daily
+    description: >
+      Produces daily point-in-time inventory snapshots by merging warehouse
+      management, purchase-order, and sales-order data. Calculates on-hand
+      quantities, reorder points, and days-of-supply for each SKU-location
+      combination.
+    category: inventory_tracking
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_warehouse
+      - catalog: enterprise
+        schema: raw_procurement
+      - catalog: enterprise
+        schema: curated_sales_orders
+    required_expectations:
+      - name: no_negative_quantities
+        expression: "SUM(CASE WHEN on_hand_qty < 0 THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: On-hand inventory quantities must not be negative.
+      - name: snapshot_date_not_null
+        expression: "SUM(CASE WHEN snapshot_date IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every snapshot row must have a date.
+      - name: sku_location_unique
+        expression: "COUNT(*) = COUNT(DISTINCT CONCAT(sku, '|', location_id))"
+        action: fail
+        description: Each SKU-location pair must appear exactly once per snapshot.
+    output_catalog: supply_chain
+    output_schema: inventory
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - add_column
+      - rename_column
+      - cast_type
+      - pivot
+    max_pipeline_complexity: 14
+    reviewer_group: supply-chain-reviewers
+    governance:
+      owner: supply-chain-analytics-team
+      approval_date: "2026-06-05"
+      review_cadence: quarterly
+      data_classification: internal
+
+  # --------------------------------------------------------------------------
+  # 7. HR Analytics
+  # --------------------------------------------------------------------------
+  - name: workforce_analytics_summary
+    description: >
+      Aggregates HRIS, payroll, and performance-review data into workforce
+      analytics summaries. Produces headcount, attrition, diversity, and
+      compensation-band metrics at department and location granularity.
+      All PII is masked before output.
+    category: hr_analytics
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_hris
+      - catalog: enterprise
+        schema: raw_payroll
+      - catalog: enterprise
+        schema: curated_performance
+    required_expectations:
+      - name: pii_columns_masked
+        expression: "SUM(CASE WHEN ssn IS NOT NULL OR full_name IS NOT NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: PII columns (SSN, full name) must be removed or masked.
+      - name: headcount_positive
+        expression: "SUM(CASE WHEN headcount <= 0 THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Headcount aggregations must be positive integers.
+      - name: attrition_rate_valid
+        expression: "MAX(attrition_rate) <= 1.0 AND MIN(attrition_rate) >= 0.0"
+        action: warn
+        description: Attrition rate must be between 0 and 1.
+      - name: small_group_suppression
+        expression: "SUM(CASE WHEN headcount < 5 AND diversity_flag = true THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Suppress diversity metrics for groups smaller than 5 to prevent re-identification.
+    output_catalog: people
+    output_schema: workforce_analytics
+    allowed_transformations:
+      - aggregate
+      - filter
+      - join
+      - add_column
+      - rename_column
+      - cast_type
+      - mask_column
+      - drop_column
+    max_pipeline_complexity: 12
+    reviewer_group: hr-data-stewards
+    governance:
+      owner: people-analytics-team
+      approval_date: "2026-06-03"
+      review_cadence: monthly
+      data_classification: restricted
+
+  # --------------------------------------------------------------------------
+  # 8. Compliance Reporting
+  # --------------------------------------------------------------------------
+  - name: regulatory_compliance_report
+    description: >
+      Generates regulatory compliance datasets required for SOX, GDPR, and
+      industry-specific mandates. Consolidates audit logs, access records,
+      data-processing inventories, and retention policy adherence into
+      auditor-ready output tables.
+    category: compliance_reporting
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_audit_logs
+      - catalog: enterprise
+        schema: raw_access_control
+      - catalog: enterprise
+        schema: curated_data_inventory
+      - catalog: enterprise
+        schema: curated_general_ledger
+    required_expectations:
+      - name: audit_timestamp_not_null
+        expression: "SUM(CASE WHEN audit_timestamp IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every audit record must have a timestamp.
+      - name: no_gaps_in_audit_trail
+        expression: "COUNT(DISTINCT DATE(audit_timestamp)) >= DATEDIFF(MAX(audit_timestamp), MIN(audit_timestamp))"
+        action: warn
+        description: Audit trail should have records for every day in the reporting window.
+      - name: retention_compliance
+        expression: "SUM(CASE WHEN retention_days < required_retention_days THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: All records must meet minimum retention requirements.
+      - name: completeness_check
+        expression: "COUNT(*) >= 1000"
+        action: warn
+        description: Compliance reports should contain a substantive number of records.
+    output_catalog: compliance
+    output_schema: regulatory
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - add_column
+      - rename_column
+      - cast_type
+      - anonymize
+    max_pipeline_complexity: 20
+    reviewer_group: compliance-data-stewards
+    governance:
+      owner: compliance-team
+      approval_date: "2026-06-01"
+      review_cadence: monthly
+      data_classification: restricted
+
+  # --------------------------------------------------------------------------
+  # 9. Sales Performance
+  # --------------------------------------------------------------------------
+  - name: sales_performance_dashboard
+    description: >
+      Consolidates CRM opportunity data, quota assignments, and revenue
+      actuals into sales-performance metrics. Produces rep-level, team-level,
+      and regional roll-ups with quota-attainment, pipeline-coverage, and
+      win-rate calculations.
+    category: reporting_aggregation
+    approved_sources:
+      - catalog: enterprise
+        schema: raw_crm
+      - catalog: enterprise
+        schema: raw_finance
+      - catalog: enterprise
+        schema: curated_sales_quotas
+    required_expectations:
+      - name: revenue_non_negative
+        expression: "SUM(CASE WHEN revenue_amount < 0 THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Revenue amounts must not be negative.
+      - name: quota_attainment_valid
+        expression: "MIN(quota_attainment) >= 0.0"
+        action: warn
+        description: Quota attainment should not be negative.
+      - name: rep_id_not_null
+        expression: "SUM(CASE WHEN sales_rep_id IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every row must be attributed to a sales representative.
+    output_catalog: analytics
+    output_schema: sales
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - window_function
+      - add_column
+      - rename_column
+      - cast_type
+    max_pipeline_complexity: 14
+    reviewer_group: sales-data-reviewers
+    governance:
+      owner: revenue-operations-team
+      approval_date: "2026-06-15"
+      review_cadence: quarterly
+      data_classification: confidential
+
+  # --------------------------------------------------------------------------
+  # 10. Data Quality Monitoring
+  # --------------------------------------------------------------------------
+  - name: data_quality_scorecard
+    description: >
+      Meta-pipeline that reads DLT expectation results, pipeline run metadata,
+      and data-freshness signals to produce an enterprise data-quality
+      scorecard. Outputs quality scores by domain, dataset, and time period
+      for data-governance dashboards.
+    category: reporting_aggregation
+    approved_sources:
+      - catalog: enterprise
+        schema: curated_pipeline_metadata
+      - catalog: enterprise
+        schema: curated_expectation_results
+      - catalog: enterprise
+        schema: curated_data_inventory
+    required_expectations:
+      - name: quality_score_range
+        expression: "MIN(quality_score) >= 0.0 AND MAX(quality_score) <= 100.0"
+        action: fail
+        description: Quality scores must be between 0 and 100.
+      - name: dataset_name_not_null
+        expression: "SUM(CASE WHEN dataset_name IS NULL THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Every score must be attributed to a dataset.
+      - name: scoring_period_valid
+        expression: "SUM(CASE WHEN scoring_period_end < scoring_period_start THEN 1 ELSE 0 END) = 0"
+        action: fail
+        description: Scoring period end must not precede start.
+    output_catalog: analytics
+    output_schema: data_governance
+    allowed_transformations:
+      - join
+      - filter
+      - aggregate
+      - add_column
+      - rename_column
+      - cast_type
+      - pivot
+    max_pipeline_complexity: 10
+    reviewer_group: data-platform-reviewers
+    governance:
+      owner: data-platform-team
+      approval_date: "2026-06-20"
+      review_cadence: quarterly
+      data_classification: internal
