@@ -1,0 +1,403 @@
+# ============================================================================
+# Lakeflow Designer Governance Guardrails
+# ============================================================================
+# Controls what business analysts can and cannot do when building pipelines
+# in Lakeflow Designer. These guardrails are enforced at deployment time by
+# the CI/CD pipeline and at runtime by Unity Catalog permissions.
+#
+# Maintained by: Platform Engineering
+# Last reviewed: 2026-07-01
+# Review cadence: Monthly
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# Source Restrictions
+# ---------------------------------------------------------------------------
+# Analysts may only read from these catalogs and schemas. Any attempt to
+# reference a source outside this allowlist will be blocked during pipeline
+# validation.
+source_restrictions:
+  allowed_catalogs:
+    - name: enterprise
+      description: Primary production catalog containing raw and curated data.
+      allowed_schemas:
+        - raw_crm
+        - raw_finance
+        - raw_banking
+        - raw_operations
+        - raw_events
+        - raw_marketing
+        - raw_support
+        - raw_billing
+        - raw_hris
+        - raw_payroll
+        - raw_warehouse
+        - raw_procurement
+        - raw_audit_logs
+        - raw_access_control
+        - curated_dimensions
+        - curated_product_usage
+        - curated_general_ledger
+        - curated_conversions
+        - curated_performance
+        - curated_sales_quotas
+        - curated_sales_orders
+        - curated_data_inventory
+        - curated_pipeline_metadata
+        - curated_expectation_results
+
+    - name: reference
+      description: Shared reference data (country codes, currency rates, calendars).
+      allowed_schemas:
+        - standard_codes
+        - calendar
+        - currency
+
+  blocked_schemas:
+    - pattern: "*.staging_*"
+      reason: Staging schemas contain intermediate, unvalidated data.
+    - pattern: "*.tmp_*"
+      reason: Temporary schemas are reserved for platform engineering.
+    - pattern: "system.*"
+      reason: System catalog is reserved for Databricks internal use.
+
+# ---------------------------------------------------------------------------
+# Sink Restrictions
+# ---------------------------------------------------------------------------
+# Analysts may only write to designated output catalogs and schemas. Each
+# template in the gallery further restricts the output destination.
+sink_restrictions:
+  allowed_catalogs:
+    - name: analytics
+      allowed_schemas:
+        - reporting
+        - customer
+        - product
+        - marketing
+        - sales
+        - data_governance
+    - name: finance
+      allowed_schemas:
+        - reconciliation
+    - name: supply_chain
+      allowed_schemas:
+        - inventory
+    - name: people
+      allowed_schemas:
+        - workforce_analytics
+    - name: compliance
+      allowed_schemas:
+        - regulatory
+
+  blocked_catalogs:
+    - name: enterprise
+      reason: >
+        The enterprise catalog is a source-of-record system. Analysts must
+        not write back to source schemas to prevent data corruption.
+    - name: system
+      reason: System catalog is managed by Databricks.
+    - name: hive_metastore
+      reason: Legacy metastore is deprecated; all writes must target Unity Catalog.
+
+# ---------------------------------------------------------------------------
+# Forbidden Operations
+# ---------------------------------------------------------------------------
+# SQL statements and operations that are never permitted in Designer pipelines.
+forbidden_operations:
+  sql_statements:
+    - statement: "DROP TABLE"
+      reason: Destructive DDL is not permitted. Use retention policies instead.
+    - statement: "DROP SCHEMA"
+      reason: Schema lifecycle is managed by platform engineering via Terraform.
+    - statement: "DROP CATALOG"
+      reason: Catalog lifecycle is managed by platform engineering via Terraform.
+    - statement: "ALTER TABLE ... SET TBLPROPERTIES"
+      reason: Table properties are managed by governance automation.
+    - statement: "TRUNCATE TABLE"
+      reason: Use incremental patterns or contact platform engineering for full refreshes.
+    - statement: "DELETE FROM"
+      reason: Direct deletes bypass audit logging. Use soft-delete patterns.
+    - statement: "GRANT"
+      reason: Permission changes must go through the access-request workflow.
+    - statement: "REVOKE"
+      reason: Permission changes must go through the access-request workflow.
+
+  cross_catalog_rules:
+    - rule: no_cross_catalog_writes
+      description: >
+        A single pipeline must not write to multiple catalogs. Each pipeline
+        targets exactly one output catalog as defined by its template.
+      exception_process: >
+        Submit a cross-catalog write request to data-platform-reviewers with
+        business justification. Requires VP-level approval.
+
+  raw_sql_restrictions:
+    - rule: no_arbitrary_sql
+      description: >
+        Analysts must use Designer visual transformations. Raw SQL blocks are
+        permitted only when the pipeline is co-authored with a data engineer
+        and explicitly approved by the reviewer group.
+      enforcement: pipeline_validation_hook
+
+# ---------------------------------------------------------------------------
+# Mandatory Quality Expectations
+# ---------------------------------------------------------------------------
+# These expectations are automatically injected into every Designer pipeline
+# during the build phase, regardless of template selection.
+mandatory_expectations:
+  - name: global_row_count_check
+    expression: "COUNT(*) > 0"
+    action: fail
+    description: >
+      Every output table must contain at least one row. Empty tables indicate
+      upstream data issues or broken transformations.
+
+  - name: global_no_all_nulls
+    expression: "COUNT(*) > COUNT_IF(COALESCE({all_columns}) IS NULL)"
+    action: warn
+    description: >
+      Warn if any row has all columns null, which typically indicates a
+      failed join or schema drift.
+
+  - name: global_schema_drift_check
+    expression: "SCHEMA_MATCH(EXPECTED_SCHEMA)"
+    action: fail
+    description: >
+      Output schema must match the registered schema in Unity Catalog.
+      Schema changes require a migration workflow.
+
+  - name: global_freshness_sla
+    expression: "MAX(_committed_timestamp) >= CURRENT_TIMESTAMP - INTERVAL 24 HOURS"
+    action: warn
+    description: >
+      Output tables should be refreshed within the past 24 hours.
+      Staleness beyond this threshold triggers an alert to the pipeline owner.
+
+# ---------------------------------------------------------------------------
+# Pipeline Naming Conventions
+# ---------------------------------------------------------------------------
+# All Designer pipelines must follow this naming convention to enable
+# automated cost attribution, monitoring, and governance tagging.
+naming_conventions:
+  pipeline_name:
+    pattern: "^[a-z]{2,6}_dsgnr_[a-z0-9_]{3,60}$"
+    description: >
+      Format: {team_code}_dsgnr_{descriptive_name}
+      - team_code: 2-6 lowercase letters identifying the team (e.g., fin, mktg, hr, ops, prod)
+      - dsgnr: literal string indicating this is a Designer pipeline
+      - descriptive_name: 3-60 characters, lowercase alphanumeric and underscores
+    examples:
+      - "fin_dsgnr_monthly_reconciliation"
+      - "mktg_dsgnr_campaign_attribution"
+      - "hr_dsgnr_headcount_summary"
+      - "prod_dsgnr_event_funnel"
+
+  output_table_name:
+    pattern: "^[a-z][a-z0-9_]{2,63}$"
+    description: >
+      Lowercase alphanumeric with underscores. Must start with a letter.
+      Maximum 64 characters.
+
+  target_schema:
+    rule: must_match_template
+    description: >
+      The output schema must match the one specified in the selected template.
+      Analysts cannot override the output schema.
+
+# ---------------------------------------------------------------------------
+# Pipeline Run Frequency Limits
+# ---------------------------------------------------------------------------
+# Prevents runaway costs from overly aggressive scheduling.
+scheduling_limits:
+  minimum_interval_minutes: 60
+  description: >
+    Designer pipelines must not run more frequently than once per hour.
+    Sub-hourly requirements indicate a streaming use case that should be
+    built by data engineering, not through Designer.
+
+  maximum_concurrent_pipelines_per_team: 5
+  description_concurrent: >
+    No team may have more than 5 Designer pipelines running simultaneously.
+    This prevents resource starvation for other workloads.
+
+  allowed_cron_windows:
+    - name: business_hours
+      cron: "0 6-20 * * 1-5"
+      description: Weekdays 06:00-20:00 UTC
+    - name: nightly_batch
+      cron: "0 2-5 * * *"
+      description: Daily 02:00-05:00 UTC for batch workloads
+    - name: weekly_weekend
+      cron: "0 4 * * 6"
+      description: Saturdays at 04:00 UTC for weekly roll-ups
+
+  restricted_windows:
+    - name: month_end_freeze
+      description: >
+        No new Designer pipeline deployments during the last 2 business days
+        of each month (finance close period). Existing pipelines continue to
+        run on their normal schedule.
+      enforcement: deployment_gate
+
+# ---------------------------------------------------------------------------
+# Data Classification Rules
+# ---------------------------------------------------------------------------
+# Governs how columns containing sensitive data are handled in Designer
+# pipelines. Classification is inherited from Unity Catalog column tags.
+data_classification:
+  pii_handling:
+    rule: mask_or_tokenize
+    description: >
+      Columns tagged as PII in Unity Catalog (tag: 'pii=true') must be
+      masked, hashed, or tokenized before appearing in any output table.
+      The original PII value must never land in an analyst-writable schema.
+    allowed_techniques:
+      - sha256_hash
+      - format_preserving_tokenization
+      - partial_mask
+      - k_anonymity_generalization
+    enforcement: pipeline_validation_hook
+
+  classification_levels:
+    - level: public
+      description: Non-sensitive data that can be freely shared.
+      restrictions: none
+
+    - level: internal
+      description: Business data for internal use only.
+      restrictions: >
+        Must reside in a catalog with appropriate UC permissions.
+        No external sharing without data-owner approval.
+
+    - level: confidential
+      description: Sensitive business data (revenue, customer details).
+      restrictions: >
+        Access limited to named groups. Output tables must have row-level
+        or column-level security applied. Audit logging required.
+
+    - level: restricted
+      description: Highly sensitive data (PII, financial records, HR data).
+      restrictions: >
+        Access limited to minimum-necessary groups. All PII columns must
+        be masked or tokenized. Pipeline must be reviewed monthly.
+        Output tables require encryption at rest with customer-managed keys.
+
+# ---------------------------------------------------------------------------
+# Approval Workflow
+# ---------------------------------------------------------------------------
+# Defines who reviews Designer pipelines before they can run in production.
+approval_workflow:
+  stages:
+    - stage: development
+      description: >
+        Analyst builds and tests the pipeline in the development workspace.
+        No approvals needed. Pipeline reads from dev catalog clones.
+      environment: dev
+      auto_approve: true
+
+    - stage: staging_review
+      description: >
+        Pipeline is promoted to staging. Automated validation runs: schema
+        checks, expectation enforcement, naming convention compliance, and
+        forbidden-operation scanning.
+      environment: staging
+      reviewers:
+        - role: automated_validation
+          checks:
+            - naming_convention
+            - forbidden_operations
+            - mandatory_expectations
+            - source_sink_restrictions
+            - data_classification_compliance
+            - cost_estimate
+
+    - stage: peer_review
+      description: >
+        A member of the template's reviewer_group reviews the pipeline
+        configuration, transformation logic, and test results.
+      environment: staging
+      reviewers:
+        - role: template_reviewer_group
+          approval_count: 1
+          sla_hours: 24
+
+    - stage: production_promotion
+      description: >
+        Pipeline is deployed to production. For restricted-classification
+        templates, a data steward must also approve.
+      environment: production
+      reviewers:
+        - role: template_reviewer_group
+          approval_count: 1
+        - role: data_steward
+          condition: "data_classification IN ('restricted', 'confidential')"
+          approval_count: 1
+          sla_hours: 48
+
+  escalation:
+    sla_breach_action: >
+      If a review is not completed within the SLA, the request is escalated
+      to the data-platform-leads group and the analyst is notified.
+    escalation_group: data-platform-leads
+
+# ---------------------------------------------------------------------------
+# Cost Guardrails
+# ---------------------------------------------------------------------------
+# Prevents Designer pipelines from consuming excessive compute resources.
+cost_guardrails:
+  max_dbus_per_run: 50
+  description_max_dbus: >
+    A single Designer pipeline run must not consume more than 50 DBUs.
+    If a run exceeds this limit, it is terminated and the pipeline owner
+    is notified. Pipelines requiring more compute should be migrated to
+    engineering-managed DLT.
+
+  alert_thresholds:
+    - threshold_dbus: 25
+      action: warn
+      notify:
+        - pipeline_owner
+      message: >
+        Pipeline run has consumed 25 DBUs (50% of the 50-DBU limit).
+        Consider optimizing transformations or reducing data volume.
+
+    - threshold_dbus: 40
+      action: warn
+      notify:
+        - pipeline_owner
+        - team_lead
+      message: >
+        Pipeline run has consumed 40 DBUs (80% of the 50-DBU limit).
+        Approaching termination threshold. Immediate optimization recommended.
+
+    - threshold_dbus: 50
+      action: terminate
+      notify:
+        - pipeline_owner
+        - team_lead
+        - data-platform-leads
+      message: >
+        Pipeline run terminated after exceeding the 50-DBU limit.
+        Contact data-platform-leads to request a limit increase or
+        migrate to engineering-managed DLT.
+
+  monthly_team_budget:
+    max_dbus_per_team_per_month: 2000
+    alert_at_percentage: 75
+    hard_stop_at_percentage: 100
+    description: >
+      Each team has a monthly DBU budget of 2,000 for all their Designer
+      pipelines combined. At 75% consumption, the team lead is notified.
+      At 100%, new pipeline runs are blocked until the next billing cycle
+      or a budget increase is approved.
+
+  cluster_policy:
+    worker_type: Standard_DS3_v2
+    min_workers: 1
+    max_workers: 4
+    autoscale: true
+    spot_instances: true
+    spot_fallback_to_on_demand: true
+    description: >
+      All Designer pipelines use a governed cluster policy with constrained
+      instance types and autoscaling bounds to control costs.

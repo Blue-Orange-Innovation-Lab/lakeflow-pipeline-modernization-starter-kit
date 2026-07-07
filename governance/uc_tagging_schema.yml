@@ -1,0 +1,494 @@
+# =============================================================================
+# Unity Catalog Tagging Schema for Lakeflow Pipelines
+# =============================================================================
+# Blue Orange Digital — Lakeflow Pipeline Modernization Starter Kit
+#
+# This schema defines the required and optional tags for all managed Lakeflow
+# pipelines registered in Unity Catalog. Tags enable automated governance,
+# cost attribution, compliance auditing, and lineage tracking.
+#
+# Usage:
+#   1. Apply tags during pipeline creation via Terraform, REST API, or UI.
+#   2. Run the validation queries (bottom of this file) on a weekly schedule
+#      to detect untagged or mis-tagged pipelines.
+#   3. Integrate the enforcement rules into your CI/CD promotion gates —
+#      pipelines missing mandatory tags must not be promoted to production.
+# =============================================================================
+
+schema_version: "1.0.0"
+last_updated: "2026-07-07"
+maintainer: "Blue Orange Digital — Data Engineering Practice"
+
+# -----------------------------------------------------------------------------
+# Tag Categories
+# -----------------------------------------------------------------------------
+
+tag_categories:
+
+  # ===========================================================================
+  # OWNERSHIP — Who is responsible for this pipeline?
+  # ===========================================================================
+  ownership:
+    description: >
+      Identifies the team and individual accountable for pipeline health,
+      incident response, and cost. Every production pipeline must have
+      ownership tags so that alerts route to the correct on-call rotation.
+
+    tags:
+      - key: team
+        value_type: string
+        required: true
+        allowed_values: null  # Free-form; must match an entry in your org's team registry
+        description: >
+          Engineering team that owns operational responsibility for this pipeline.
+          Must correspond to a valid team name in the organization's team registry
+          (e.g., "data-platform", "analytics-engineering", "ml-ops").
+        examples:
+          - "data-platform"
+          - "analytics-engineering"
+          - "customer-insights"
+
+      - key: owner_email
+        value_type: string
+        required: true
+        allowed_values: null  # Must be a valid corporate email address
+        validation_pattern: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        description: >
+          Email address of the individual pipeline owner. This person is the
+          escalation point for pipeline failures, data quality issues, and
+          governance audits. Must be a valid corporate email.
+        examples:
+          - "jane.doe@company.com"
+          - "data-platform-oncall@company.com"
+
+      - key: cost_center
+        value_type: string
+        required: true
+        allowed_values: null  # Must match a valid cost center code in your finance system
+        validation_pattern: "^CC-[0-9]{4,8}$"
+        description: >
+          Finance cost center code for chargeback and FinOps attribution.
+          Used by the FinOps dashboard (finops/) to aggregate compute and
+          storage costs by business unit.
+        examples:
+          - "CC-4200"
+          - "CC-10050301"
+
+  # ===========================================================================
+  # OPERATIONAL — How does this pipeline run?
+  # ===========================================================================
+  operational:
+    description: >
+      Defines the operational characteristics and SLA commitments for the
+      pipeline. These tags drive alerting thresholds, auto-scaling policies,
+      and incident severity classification.
+
+    tags:
+      - key: sla_tier
+        value_type: string
+        required: true
+        allowed_values:
+          - gold
+          - silver
+          - bronze
+        description: >
+          Service level tier that determines alerting thresholds and incident
+          response times.
+            gold   — Mission-critical; 15-minute alert response, 99.9% uptime target.
+                     Failures page on-call immediately.
+            silver — Business-important; 1-hour alert response, 99.5% uptime target.
+                     Failures create P2 incidents.
+            bronze — Best-effort; next-business-day response, 95% uptime target.
+                     Failures logged for batch triage.
+
+      - key: refresh_frequency
+        value_type: string
+        required: true
+        allowed_values:
+          - continuous
+          - hourly
+          - daily
+          - weekly
+          - monthly
+          - on_demand
+        description: >
+          How often the pipeline is scheduled to run or is expected to process
+          new data. Drives monitoring expectations — a "daily" pipeline that
+          has not run in 36 hours triggers an alert.
+
+      - key: max_latency_minutes
+        value_type: integer
+        required: false
+        allowed_values: null  # Positive integer
+        validation_pattern: "^[1-9][0-9]*$"
+        description: >
+          Maximum acceptable end-to-end latency in minutes from source data
+          arrival to availability in the target table. When exceeded, the
+          ZeroOps monitoring framework (zeroops/) fires an SLA breach alert.
+          Optional for bronze-tier pipelines; required for gold and silver.
+        examples:
+          - 15
+          - 60
+          - 1440
+
+  # ===========================================================================
+  # DATA CLASSIFICATION — What kind of data flows through this pipeline?
+  # ===========================================================================
+  data_classification:
+    description: >
+      Classifies the sensitivity of data processed by the pipeline. These
+      tags drive access control policies, encryption requirements, audit
+      logging levels, and data retention rules.
+
+    tags:
+      - key: pii_contains
+        value_type: boolean
+        required: true
+        allowed_values:
+          - true
+          - false
+        description: >
+          Whether the pipeline processes personally identifiable information
+          (PII) at any stage — including transient processing in bronze layers.
+          Pipelines tagged true are subject to enhanced audit logging, column-
+          level encryption requirements, and restricted access policies.
+
+      - key: data_classification
+        value_type: string
+        required: true
+        allowed_values:
+          - public
+          - internal
+          - confidential
+          - restricted
+        description: >
+          Data sensitivity classification following the organization's data
+          governance policy.
+            public       — No access restrictions; safe for external sharing.
+            internal     — Available to all authenticated employees.
+            confidential — Need-to-know basis; requires explicit grants.
+            restricted   — Regulated data (PCI, HIPAA, SOX); requires compliance
+                           approval, enhanced encryption, and full audit trails.
+
+  # ===========================================================================
+  # MIGRATION METADATA — Where did this pipeline come from?
+  # ===========================================================================
+  migration_metadata:
+    description: >
+      Tracks the provenance of migrated pipelines. Essential for the 30-day
+      modernization engagement to measure migration velocity, validate parity,
+      and maintain rollback capability to the legacy orchestrator.
+
+    tags:
+      - key: migration_source
+        value_type: string
+        required: false
+        allowed_values:
+          - airflow
+          - adf
+          - informatica
+          - native
+        description: >
+          The original orchestration platform this pipeline was migrated from.
+          Set to "native" for pipelines built directly on Lakeflow with no
+          legacy predecessor.
+            airflow     — Migrated from Apache Airflow (assessed via migration/airflow_dag_assessment.py).
+            adf         — Migrated from Azure Data Factory.
+            informatica — Migrated from Informatica PowerCenter or IICS.
+            native      — Born on Lakeflow; no migration history.
+
+      - key: original_dag_id
+        value_type: string
+        required: false
+        allowed_values: null  # Free-form; the DAG/pipeline ID from the source system
+        description: >
+          The original DAG ID, pipeline name, or workflow identifier from the
+          source orchestration system. Enables cross-referencing between the
+          legacy and modernized systems during the migration validation window.
+        examples:
+          - "etl_customer_daily_refresh"
+          - "adf_pipeline_sales_incremental"
+          - "infa_wf_finance_gl_load"
+
+      - key: migration_date
+        value_type: string
+        required: false
+        allowed_values: null  # ISO 8601 date format
+        validation_pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        description: >
+          The date this pipeline was migrated to Lakeflow, in ISO 8601 format
+          (YYYY-MM-DD). Used to track migration velocity and to identify
+          pipelines still within the post-migration validation window.
+        examples:
+          - "2026-03-15"
+          - "2026-07-01"
+
+  # ===========================================================================
+  # LINEAGE — How does this pipeline connect to the broader data ecosystem?
+  # ===========================================================================
+  lineage:
+    description: >
+      Captures the connectivity and business context of the pipeline within
+      the data ecosystem. These tags help impact analysis, change management,
+      and business domain alignment.
+
+    tags:
+      - key: downstream_consumer_count
+        value_type: integer
+        required: false
+        allowed_values: null  # Non-negative integer
+        description: >
+          Number of known downstream pipelines, dashboards, ML models, or
+          applications that consume this pipeline's output tables. Higher
+          counts warrant higher SLA tiers and more cautious change management.
+          Updated periodically via lineage scanning.
+        examples:
+          - 0
+          - 5
+          - 42
+
+      - key: upstream_source_count
+        value_type: integer
+        required: false
+        allowed_values: null  # Non-negative integer
+        description: >
+          Number of distinct upstream data sources feeding into this pipeline.
+          High counts indicate complex pipelines that require broader
+          monitoring and more thorough testing during schema evolution events.
+        examples:
+          - 1
+          - 3
+          - 12
+
+      - key: business_domain
+        value_type: string
+        required: false
+        allowed_values:
+          - finance
+          - sales
+          - marketing
+          - operations
+          - hr
+          - customer
+          - product
+          - supply_chain
+          - risk
+          - compliance
+        description: >
+          The primary business domain served by this pipeline. Enables
+          domain-oriented data mesh governance, cost attribution by business
+          function, and targeted communication during incidents.
+
+# -----------------------------------------------------------------------------
+# Enforcement Rules
+# -----------------------------------------------------------------------------
+# These rules define which tags must be present for a pipeline to be promoted
+# to production. Enforcement is implemented in CI/CD promotion gates and
+# validated by the weekly governance compliance scan.
+
+enforcement_rules:
+
+  production_promotion:
+    description: >
+      Mandatory tags required before any pipeline can be promoted from
+      development or staging to a production environment. Pipelines missing
+      any of these tags will be blocked at the promotion gate.
+    mandatory_tags:
+      - team
+      - owner_email
+      - cost_center
+      - sla_tier
+      - refresh_frequency
+      - pii_contains
+      - data_classification
+
+  gold_tier_additional:
+    description: >
+      Additional mandatory tags for gold-tier (mission-critical) pipelines.
+      Gold pipelines carry the strictest SLA and must have latency targets
+      and lineage metadata for impact analysis.
+    condition: "sla_tier == 'gold'"
+    mandatory_tags:
+      - max_latency_minutes
+      - downstream_consumer_count
+      - business_domain
+
+  silver_tier_additional:
+    description: >
+      Additional mandatory tags for silver-tier (business-important) pipelines.
+    condition: "sla_tier == 'silver'"
+    mandatory_tags:
+      - max_latency_minutes
+
+  migrated_pipeline_additional:
+    description: >
+      Additional mandatory tags for any pipeline that was migrated from a
+      legacy orchestrator. These tags are required to maintain rollback
+      traceability and migration audit trails.
+    condition: "migration_source IN ('airflow', 'adf', 'informatica')"
+    mandatory_tags:
+      - original_dag_id
+      - migration_date
+
+# -----------------------------------------------------------------------------
+# Tagging Validation Queries
+# -----------------------------------------------------------------------------
+# Run these queries against your Unity Catalog metastore to identify pipelines
+# that are untagged, mis-tagged, or non-compliant with enforcement rules.
+# Schedule weekly via Lakeflow Jobs or Databricks SQL Alerts.
+
+validation_queries:
+
+  find_untagged_pipelines:
+    description: >
+      Identifies production pipelines missing any of the mandatory tags
+      required for production promotion. Returns pipeline name, catalog,
+      schema, and the specific missing tags.
+    frequency: "weekly"
+    severity: "high"
+    sql: |
+      WITH mandatory_tags AS (
+        SELECT explode(array(
+          'team', 'owner_email', 'cost_center', 'sla_tier',
+          'refresh_frequency', 'pii_contains', 'data_classification'
+        )) AS required_tag
+      ),
+      pipeline_tags AS (
+        SELECT
+          p.pipeline_id,
+          p.name AS pipeline_name,
+          p.catalog,
+          p.target_schema,
+          t.tag_name,
+          t.tag_value
+        FROM system.information_schema.pipelines p
+        LEFT JOIN system.information_schema.pipeline_tags t
+          ON p.pipeline_id = t.pipeline_id
+        WHERE p.catalog NOT IN ('hive_metastore', 'samples', 'system')
+      ),
+      missing AS (
+        SELECT
+          pt.pipeline_id,
+          pt.pipeline_name,
+          pt.catalog,
+          pt.target_schema,
+          mt.required_tag
+        FROM (SELECT DISTINCT pipeline_id, pipeline_name, catalog, target_schema FROM pipeline_tags) pt
+        CROSS JOIN mandatory_tags mt
+        LEFT JOIN pipeline_tags ptag
+          ON pt.pipeline_id = ptag.pipeline_id
+          AND mt.required_tag = ptag.tag_name
+        WHERE ptag.tag_value IS NULL
+      )
+      SELECT
+        pipeline_name,
+        catalog,
+        target_schema,
+        collect_list(required_tag) AS missing_tags,
+        size(collect_list(required_tag)) AS missing_count
+      FROM missing
+      GROUP BY pipeline_name, catalog, target_schema
+      ORDER BY missing_count DESC;
+
+  find_invalid_sla_tiers:
+    description: >
+      Identifies pipelines with sla_tier values outside the allowed set
+      (gold, silver, bronze). Catches typos and non-standard values.
+    frequency: "weekly"
+    severity: "medium"
+    sql: |
+      SELECT
+        p.pipeline_id,
+        p.name AS pipeline_name,
+        t.tag_value AS invalid_sla_tier
+      FROM system.information_schema.pipelines p
+      JOIN system.information_schema.pipeline_tags t
+        ON p.pipeline_id = t.pipeline_id
+        AND t.tag_name = 'sla_tier'
+      WHERE t.tag_value NOT IN ('gold', 'silver', 'bronze');
+
+  find_gold_pipelines_missing_latency:
+    description: >
+      Gold-tier pipelines must have max_latency_minutes defined. This query
+      finds gold pipelines missing the latency target.
+    frequency: "weekly"
+    severity: "high"
+    sql: |
+      SELECT
+        p.pipeline_id,
+        p.name AS pipeline_name,
+        p.catalog,
+        p.target_schema
+      FROM system.information_schema.pipelines p
+      JOIN system.information_schema.pipeline_tags sla
+        ON p.pipeline_id = sla.pipeline_id
+        AND sla.tag_name = 'sla_tier'
+        AND sla.tag_value = 'gold'
+      LEFT JOIN system.information_schema.pipeline_tags lat
+        ON p.pipeline_id = lat.pipeline_id
+        AND lat.tag_name = 'max_latency_minutes'
+      WHERE lat.tag_value IS NULL;
+
+  find_migrated_pipelines_missing_provenance:
+    description: >
+      Migrated pipelines (source != native) must have original_dag_id and
+      migration_date set for rollback traceability.
+    frequency: "weekly"
+    severity: "high"
+    sql: |
+      SELECT
+        p.pipeline_id,
+        p.name AS pipeline_name,
+        src.tag_value AS migration_source,
+        dag.tag_value AS original_dag_id,
+        mdate.tag_value AS migration_date
+      FROM system.information_schema.pipelines p
+      JOIN system.information_schema.pipeline_tags src
+        ON p.pipeline_id = src.pipeline_id
+        AND src.tag_name = 'migration_source'
+        AND src.tag_value IN ('airflow', 'adf', 'informatica')
+      LEFT JOIN system.information_schema.pipeline_tags dag
+        ON p.pipeline_id = dag.pipeline_id
+        AND dag.tag_name = 'original_dag_id'
+      LEFT JOIN system.information_schema.pipeline_tags mdate
+        ON p.pipeline_id = mdate.pipeline_id
+        AND mdate.tag_name = 'migration_date'
+      WHERE dag.tag_value IS NULL
+        OR mdate.tag_value IS NULL;
+
+  governance_compliance_report:
+    description: >
+      Calculates the percentage of pipelines fully compliant with mandatory
+      tagging rules. Target: 100% for production, tracked weekly.
+    frequency: "weekly"
+    severity: "informational"
+    sql: |
+      WITH mandatory_tags AS (
+        SELECT explode(array(
+          'team', 'owner_email', 'cost_center', 'sla_tier',
+          'refresh_frequency', 'pii_contains', 'data_classification'
+        )) AS required_tag
+      ),
+      pipeline_compliance AS (
+        SELECT
+          p.pipeline_id,
+          p.name AS pipeline_name,
+          COUNT(DISTINCT mt.required_tag) AS required_count,
+          COUNT(DISTINCT CASE WHEN t.tag_value IS NOT NULL THEN mt.required_tag END) AS present_count
+        FROM system.information_schema.pipelines p
+        CROSS JOIN mandatory_tags mt
+        LEFT JOIN system.information_schema.pipeline_tags t
+          ON p.pipeline_id = t.pipeline_id
+          AND mt.required_tag = t.tag_name
+        WHERE p.catalog NOT IN ('hive_metastore', 'samples', 'system')
+        GROUP BY p.pipeline_id, p.name
+      )
+      SELECT
+        COUNT(*) AS total_pipelines,
+        SUM(CASE WHEN present_count = required_count THEN 1 ELSE 0 END) AS compliant_pipelines,
+        ROUND(
+          100.0 * SUM(CASE WHEN present_count = required_count THEN 1 ELSE 0 END) / COUNT(*),
+          1
+        ) AS compliance_percentage,
+        current_timestamp() AS report_generated_at
+      FROM pipeline_compliance;

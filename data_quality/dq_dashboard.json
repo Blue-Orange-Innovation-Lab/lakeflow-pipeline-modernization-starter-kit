@@ -1,0 +1,281 @@
+{
+  "display_name": "Lakeflow Data Quality Health Dashboard",
+  "warehouse_id": "",
+  "pages": [
+    {
+      "name": "dq_overview",
+      "display_name": "DQ Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "overall_dq_score_trend",
+            "title": "Overall DQ Score Trend (Pass Rate Over Time)",
+            "description": "Daily pass rate across all expectations and pipelines. A healthy pipeline stays above 99%.",
+            "spec": {
+              "version": 2,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": { "type": "temporal" },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "pass_rate_pct",
+                  "scale": { "type": "quantitative" },
+                  "displayName": "Pass Rate (%)"
+                },
+                "color": {
+                  "fieldName": "pipeline_name",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Pipeline"
+                }
+              }
+            },
+            "queries": [
+              {
+                "name": "overall_dq_score_trend_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH raw_events AS (\n  SELECT\n    DATE(timestamp) AS event_date,\n    origin.pipeline_name AS pipeline_name,\n    details:flow_progress:data_quality:expectations AS expectations_json\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:data_quality IS NOT NULL\n    AND DATE(timestamp) >= CURRENT_DATE() - INTERVAL 30 DAYS\n),\nparsed AS (\n  SELECT\n    event_date,\n    pipeline_name,\n    exp.name AS expectation_name,\n    CAST(exp.passed_records AS BIGINT) AS passed,\n    CAST(exp.failed_records AS BIGINT) AS failed\n  FROM raw_events\n  LATERAL VIEW EXPLODE(\n    FROM_JSON(\n      expectations_json,\n      'ARRAY<STRUCT<name:STRING, dataset:STRING, passed_records:STRING, failed_records:STRING>>'\n    )\n  ) AS exp\n)\nSELECT\n  event_date,\n  pipeline_name,\n  ROUND(\n    SUM(passed) * 100.0 / NULLIF(SUM(passed) + SUM(failed), 0),\n    2\n  ) AS pass_rate_pct\nFROM parsed\nGROUP BY event_date, pipeline_name\nORDER BY event_date"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "failures_by_dimension",
+            "title": "DQ Failures by Quality Dimension",
+            "description": "Stacked bar chart showing failure counts across the 12 quality dimensions over the past 30 days.",
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": { "type": "temporal" },
+                  "displayName": "Date"
+                },
+                "y": {
+                  "fieldName": "failure_count",
+                  "scale": { "type": "quantitative" },
+                  "displayName": "Failures"
+                },
+                "color": {
+                  "fieldName": "dimension",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Quality Dimension"
+                }
+              }
+            },
+            "queries": [
+              {
+                "name": "failures_by_dimension_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH raw_events AS (\n  SELECT\n    DATE(timestamp) AS event_date,\n    details:flow_progress:data_quality:expectations AS expectations_json\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:data_quality IS NOT NULL\n    AND DATE(timestamp) >= CURRENT_DATE() - INTERVAL 30 DAYS\n),\nparsed AS (\n  SELECT\n    event_date,\n    exp.name AS expectation_name,\n    CAST(exp.failed_records AS BIGINT) AS failed\n  FROM raw_events\n  LATERAL VIEW EXPLODE(\n    FROM_JSON(\n      expectations_json,\n      'ARRAY<STRUCT<name:STRING, dataset:STRING, passed_records:STRING, failed_records:STRING>>'\n    )\n  ) AS exp\n  WHERE CAST(exp.failed_records AS BIGINT) > 0\n),\nwith_dimension AS (\n  SELECT\n    p.event_date,\n    p.expectation_name,\n    p.failed,\n    COALESCE(r.dimension, 'unclassified') AS dimension\n  FROM parsed p\n  LEFT JOIN ${var.catalog}.${var.schema}.dq_rules r\n    ON p.expectation_name = r.rule_name\n    AND r.is_active = TRUE\n)\nSELECT\n  event_date,\n  dimension,\n  SUM(failed) AS failure_count\nFROM with_dimension\nGROUP BY event_date, dimension\nORDER BY event_date, dimension"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "pipeline_dimension_heatmap",
+            "title": "DQ Failures Heatmap (Pipelines x Dimensions)",
+            "description": "Heatmap showing failure concentrations by pipeline and quality dimension over the past 7 days.",
+            "spec": {
+              "version": 2,
+              "widgetType": "heatmap",
+              "encodings": {
+                "x": {
+                  "fieldName": "dimension",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Quality Dimension"
+                },
+                "y": {
+                  "fieldName": "pipeline_name",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Pipeline"
+                },
+                "color": {
+                  "fieldName": "failure_count",
+                  "scale": { "type": "quantitative" },
+                  "displayName": "Failure Count"
+                }
+              }
+            },
+            "queries": [
+              {
+                "name": "pipeline_dimension_heatmap_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH raw_events AS (\n  SELECT\n    origin.pipeline_name AS pipeline_name,\n    details:flow_progress:data_quality:expectations AS expectations_json\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:data_quality IS NOT NULL\n    AND DATE(timestamp) >= CURRENT_DATE() - INTERVAL 7 DAYS\n),\nparsed AS (\n  SELECT\n    pipeline_name,\n    exp.name AS expectation_name,\n    CAST(exp.failed_records AS BIGINT) AS failed\n  FROM raw_events\n  LATERAL VIEW EXPLODE(\n    FROM_JSON(\n      expectations_json,\n      'ARRAY<STRUCT<name:STRING, dataset:STRING, passed_records:STRING, failed_records:STRING>>'\n    )\n  ) AS exp\n  WHERE CAST(exp.failed_records AS BIGINT) > 0\n),\nwith_dimension AS (\n  SELECT\n    p.pipeline_name,\n    p.failed,\n    COALESCE(r.dimension, 'unclassified') AS dimension\n  FROM parsed p\n  LEFT JOIN ${var.catalog}.${var.schema}.dq_rules r\n    ON p.expectation_name = r.rule_name\n    AND r.is_active = TRUE\n)\nSELECT\n  pipeline_name,\n  dimension,\n  SUM(failed) AS failure_count\nFROM with_dimension\nGROUP BY pipeline_name, dimension\nORDER BY failure_count DESC"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "freshness_sla_compliance",
+            "title": "Freshness SLA Compliance (Current Status)",
+            "description": "Real-time freshness status for monitored pipelines. GREEN = within SLA, YELLOW = warning (>50% of SLA elapsed), RED = SLA breached.",
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  { "fieldName": "pipeline_name", "displayName": "Pipeline" },
+                  { "fieldName": "dataset_name", "displayName": "Dataset" },
+                  { "fieldName": "last_event_time", "displayName": "Last Event" },
+                  { "fieldName": "minutes_since_last", "displayName": "Minutes Ago" },
+                  { "fieldName": "sla_minutes", "displayName": "SLA (min)" },
+                  { "fieldName": "sla_status", "displayName": "Status" },
+                  { "fieldName": "sla_pct_used", "displayName": "SLA % Used" }
+                ]
+              }
+            },
+            "queries": [
+              {
+                "name": "freshness_sla_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH latest_events AS (\n  SELECT\n    origin.pipeline_name AS pipeline_name,\n    details:flow_progress:dataset_name AS dataset_name,\n    MAX(timestamp) AS last_event_time\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:status = 'COMPLETED'\n  GROUP BY origin.pipeline_name, details:flow_progress:dataset_name\n),\nwith_sla AS (\n  SELECT\n    pipeline_name,\n    dataset_name,\n    last_event_time,\n    ROUND(\n      (UNIX_TIMESTAMP(CURRENT_TIMESTAMP()) - UNIX_TIMESTAMP(last_event_time)) / 60.0,\n      1\n    ) AS minutes_since_last,\n    240 AS sla_minutes\n  FROM latest_events\n)\nSELECT\n  pipeline_name,\n  dataset_name,\n  last_event_time,\n  minutes_since_last,\n  sla_minutes,\n  CASE\n    WHEN minutes_since_last <= sla_minutes * 0.5 THEN 'GREEN'\n    WHEN minutes_since_last <= sla_minutes       THEN 'YELLOW'\n    ELSE 'RED'\n  END AS sla_status,\n  ROUND(minutes_since_last * 100.0 / sla_minutes, 1) AS sla_pct_used\nFROM with_sla\nORDER BY\n  CASE\n    WHEN minutes_since_last > sla_minutes THEN 0\n    WHEN minutes_since_last > sla_minutes * 0.5 THEN 1\n    ELSE 2\n  END,\n  minutes_since_last DESC"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "top_failing_rules",
+            "title": "Top 10 Failing Rules",
+            "description": "Most frequently failing DQ rules over the past 30 days with failure counts and trend indicators.",
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  { "fieldName": "rule_name", "displayName": "Rule Name" },
+                  { "fieldName": "dimension", "displayName": "Dimension" },
+                  { "fieldName": "pipeline_name", "displayName": "Pipeline" },
+                  { "fieldName": "total_failures", "displayName": "Total Failures" },
+                  { "fieldName": "last_failure_date", "displayName": "Last Failure" },
+                  { "fieldName": "failures_last_7d", "displayName": "Last 7 Days" },
+                  { "fieldName": "failures_prev_7d", "displayName": "Prev 7 Days" },
+                  { "fieldName": "trend", "displayName": "Trend" }
+                ]
+              }
+            },
+            "queries": [
+              {
+                "name": "top_failing_rules_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH raw_events AS (\n  SELECT\n    DATE(timestamp) AS event_date,\n    origin.pipeline_name AS pipeline_name,\n    details:flow_progress:data_quality:expectations AS expectations_json\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:data_quality IS NOT NULL\n    AND DATE(timestamp) >= CURRENT_DATE() - INTERVAL 30 DAYS\n),\nparsed AS (\n  SELECT\n    event_date,\n    pipeline_name,\n    exp.name AS rule_name,\n    CAST(exp.failed_records AS BIGINT) AS failed\n  FROM raw_events\n  LATERAL VIEW EXPLODE(\n    FROM_JSON(\n      expectations_json,\n      'ARRAY<STRUCT<name:STRING, dataset:STRING, passed_records:STRING, failed_records:STRING>>'\n    )\n  ) AS exp\n  WHERE CAST(exp.failed_records AS BIGINT) > 0\n),\naggregated AS (\n  SELECT\n    rule_name,\n    pipeline_name,\n    SUM(failed) AS total_failures,\n    MAX(event_date) AS last_failure_date,\n    SUM(CASE WHEN event_date >= CURRENT_DATE() - INTERVAL 7 DAYS THEN failed ELSE 0 END) AS failures_last_7d,\n    SUM(CASE WHEN event_date >= CURRENT_DATE() - INTERVAL 14 DAYS AND event_date < CURRENT_DATE() - INTERVAL 7 DAYS THEN failed ELSE 0 END) AS failures_prev_7d\n  FROM parsed\n  GROUP BY rule_name, pipeline_name\n)\nSELECT\n  a.rule_name,\n  COALESCE(r.dimension, 'unclassified') AS dimension,\n  a.pipeline_name,\n  a.total_failures,\n  a.last_failure_date,\n  a.failures_last_7d,\n  a.failures_prev_7d,\n  CASE\n    WHEN a.failures_last_7d > a.failures_prev_7d * 1.2 THEN 'WORSENING'\n    WHEN a.failures_last_7d < a.failures_prev_7d * 0.8 THEN 'IMPROVING'\n    ELSE 'STABLE'\n  END AS trend\nFROM aggregated a\nLEFT JOIN ${var.catalog}.${var.schema}.dq_rules r\n  ON a.rule_name = r.rule_name\n  AND r.is_active = TRUE\nORDER BY a.total_failures DESC\nLIMIT 10"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "dq_score_by_domain",
+            "title": "DQ Score by Data Domain",
+            "description": "Pass rate breakdown by business domain over the past 7 days. Enables domain-level accountability for data quality.",
+            "spec": {
+              "version": 2,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "domain",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Data Domain"
+                },
+                "y": {
+                  "fieldName": "pass_rate_pct",
+                  "scale": { "type": "quantitative" },
+                  "displayName": "Pass Rate (%)"
+                },
+                "color": {
+                  "fieldName": "dimension",
+                  "scale": { "type": "categorical" },
+                  "displayName": "Quality Dimension"
+                }
+              }
+            },
+            "queries": [
+              {
+                "name": "dq_score_by_domain_query",
+                "query": {
+                  "dataset_name": "",
+                  "disaggregated": true,
+                  "query": "WITH raw_events AS (\n  SELECT\n    details:flow_progress:data_quality:expectations AS expectations_json\n  FROM ${var.catalog}.${var.schema}.event_log\n  WHERE event_type = 'flow_progress'\n    AND details:flow_progress:data_quality IS NOT NULL\n    AND DATE(timestamp) >= CURRENT_DATE() - INTERVAL 7 DAYS\n),\nparsed AS (\n  SELECT\n    exp.name AS rule_name,\n    CAST(exp.passed_records AS BIGINT) AS passed,\n    CAST(exp.failed_records AS BIGINT) AS failed\n  FROM raw_events\n  LATERAL VIEW EXPLODE(\n    FROM_JSON(\n      expectations_json,\n      'ARRAY<STRUCT<name:STRING, dataset:STRING, passed_records:STRING, failed_records:STRING>>'\n    )\n  ) AS exp\n),\nwith_domain AS (\n  SELECT\n    p.rule_name,\n    p.passed,\n    p.failed,\n    COALESCE(r.domain, 'unknown') AS domain,\n    COALESCE(r.dimension, 'unclassified') AS dimension\n  FROM parsed p\n  LEFT JOIN ${var.catalog}.${var.schema}.dq_rules r\n    ON p.rule_name = r.rule_name\n    AND r.is_active = TRUE\n)\nSELECT\n  domain,\n  dimension,\n  ROUND(\n    SUM(passed) * 100.0 / NULLIF(SUM(passed) + SUM(failed), 0),\n    2\n  ) AS pass_rate_pct\nFROM with_domain\nGROUP BY domain, dimension\nORDER BY domain, dimension"
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 20,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ]
+    }
+  ],
+  "variables": [
+    {
+      "name": "catalog",
+      "display_name": "Catalog",
+      "type": "text",
+      "default_value": "main",
+      "description": "Unity Catalog catalog name containing the DQ event log and rules tables"
+    },
+    {
+      "name": "schema",
+      "display_name": "Schema",
+      "type": "text",
+      "default_value": "data_quality",
+      "description": "Schema containing the DLT event_log and dq_rules tables"
+    }
+  ]
+}

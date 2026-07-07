@@ -1,0 +1,944 @@
+# =============================================================================
+# Lakeflow Connect Source Catalog
+# Pre-validated connection configurations for 25 enterprise data sources
+#
+# Usage:
+#   Each connector entry contains the Lakeflow Connect type identifier,
+#   required configuration fields, authentication method, and operational
+#   metadata. Secret references follow the pattern:
+#     {{secrets/<scope>/<key>}}
+#   which maps to dbutils.secrets.get(scope="<scope>", key="<key>")
+#
+# Free Tier Limits (included with Databricks):
+#   - 100 DBUs/day for ingestion compute
+#   - 100 million records/day across all sources
+#   - Partner connectors (Fivetran-powered) may have separate limits
+#
+# Maintained by: Blue Orange Digital
+# Last validated: 2026-07-07
+# =============================================================================
+
+connectors:
+
+  # ---------------------------------------------------------------------------
+  # CRM / Sales
+  # ---------------------------------------------------------------------------
+
+  salesforce:
+    display_name: "Salesforce"
+    category: "CRM/Sales"
+    connector_type: "io.delta.connectors.salesforce"
+    authentication_method: "OAuth2 (Connected App)"
+    uc_secret_scope: "lakeflow-salesforce"
+    secret_keys:
+      - key: "client_id"
+        description: "Connected App consumer key"
+      - key: "client_secret"
+        description: "Connected App consumer secret"
+      - key: "refresh_token"
+        description: "OAuth2 refresh token (offline_access scope required)"
+    required_config:
+      instance_url:
+        description: "Salesforce instance URL"
+        example: "https://yourorg.my.salesforce.com"
+      api_version:
+        description: "Salesforce REST API version"
+        example: "v59.0"
+      objects:
+        description: "List of Salesforce objects to ingest"
+        example: ["Account", "Contact", "Opportunity", "Lead", "Case"]
+      sandbox:
+        description: "Whether to connect to a sandbox org"
+        example: false
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Use Bulk API 2.0 for initial loads exceeding 1M records. Change Data
+      Capture (CDC) events are supported for near-real-time ingestion on
+      Enterprise Edition and above. Ensure the Connected App has 'Full access'
+      or scoped object-level permissions.
+
+  hubspot:
+    display_name: "HubSpot"
+    category: "CRM/Sales"
+    connector_type: "io.delta.connectors.hubspot"
+    authentication_method: "OAuth2 (Private App Token)"
+    uc_secret_scope: "lakeflow-hubspot"
+    secret_keys:
+      - key: "access_token"
+        description: "HubSpot private app access token"
+    required_config:
+      portal_id:
+        description: "HubSpot portal (account) ID"
+        example: "12345678"
+      objects:
+        description: "HubSpot objects to ingest"
+        example: ["contacts", "companies", "deals", "tickets", "products"]
+      include_associations:
+        description: "Whether to pull association mappings between objects"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      HubSpot API rate limits are 100 requests per 10 seconds for private apps.
+      Use the v3 CRM search API for incremental extracts. Association tables
+      should be ingested alongside core objects for accurate relationship
+      modeling.
+
+  microsoft_dynamics_365:
+    display_name: "Microsoft Dynamics 365"
+    category: "CRM/Sales"
+    connector_type: "io.delta.connectors.dynamics365"
+    authentication_method: "OAuth2 (Azure AD App Registration)"
+    uc_secret_scope: "lakeflow-dynamics365"
+    secret_keys:
+      - key: "client_id"
+        description: "Azure AD application (client) ID"
+      - key: "client_secret"
+        description: "Azure AD client secret"
+      - key: "tenant_id"
+        description: "Azure AD tenant ID"
+    required_config:
+      environment_url:
+        description: "Dynamics 365 environment URL"
+        example: "https://yourorg.crm.dynamics.com"
+      entities:
+        description: "Dataverse entities to ingest"
+        example: ["account", "contact", "opportunity", "lead", "incident"]
+      api_version:
+        description: "Dataverse Web API version"
+        example: "v9.2"
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Requires Dataverse Web API access. Use change tracking (delta tokens) for
+      incremental loads. Large orgs may need to partition by business unit.
+      Ensure the app registration has Dynamics CRM user_impersonation scope.
+
+  # ---------------------------------------------------------------------------
+  # ERP / Finance
+  # ---------------------------------------------------------------------------
+
+  sap_s4hana:
+    display_name: "SAP S/4HANA"
+    category: "ERP/Finance"
+    connector_type: "io.delta.connectors.sap"
+    authentication_method: "Basic Auth (RFC/OData) or OAuth2 (SAP BTP)"
+    uc_secret_scope: "lakeflow-sap"
+    secret_keys:
+      - key: "username"
+        description: "SAP system user with RFC/OData authorization"
+      - key: "password"
+        description: "SAP system user password"
+      - key: "client_cert"
+        description: "Optional: X.509 client certificate for SNC connections"
+    required_config:
+      hostname:
+        description: "SAP application server hostname"
+        example: "sap-prod.company.com"
+      system_number:
+        description: "SAP system number"
+        example: "00"
+      client:
+        description: "SAP client number"
+        example: "100"
+      protocol:
+        description: "Connection protocol — odata or rfc"
+        example: "odata"
+      odata_service_path:
+        description: "OData service path for CDS views"
+        example: "/sap/opu/odata4/sap/api_business_partner/srvd_a2x/0001"
+      tables:
+        description: "SAP tables or CDS views to extract"
+        example: ["I_BusinessPartner", "I_SalesOrder", "I_PurchaseOrder", "I_GLAccountLineItem"]
+    free_tier_compatible: false
+    recommended_schedule: "daily"
+    notes: >
+      SAP extraction is compute-intensive. Prefer CDS views over direct table
+      reads. Delta extraction via OData change tracking requires SAP_BASIS 756+.
+      For high-volume tables (ACDOCA, BSEG), use partitioned extraction by
+      fiscal year. Expect to exceed free tier for enterprise SAP landscapes.
+
+  netsuite:
+    display_name: "Oracle NetSuite"
+    category: "ERP/Finance"
+    connector_type: "io.delta.connectors.netsuite"
+    authentication_method: "Token-Based Authentication (TBA)"
+    uc_secret_scope: "lakeflow-netsuite"
+    secret_keys:
+      - key: "account_id"
+        description: "NetSuite account ID"
+      - key: "consumer_key"
+        description: "Integration consumer key"
+      - key: "consumer_secret"
+        description: "Integration consumer secret"
+      - key: "token_id"
+        description: "TBA token ID"
+      - key: "token_secret"
+        description: "TBA token secret"
+    required_config:
+      record_types:
+        description: "NetSuite record types to ingest"
+        example: ["transaction", "customer", "vendor", "item", "invoice", "journalEntry"]
+      saved_searches:
+        description: "Optional saved search IDs for custom extracts"
+        example: ["customsearch_daily_sales", "customsearch_ap_aging"]
+      use_suiteql:
+        description: "Use SuiteQL (SQL-like) queries instead of REST/Search"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "daily"
+    notes: >
+      SuiteQL provides the best performance for analytical extracts. NetSuite
+      governance limits (units per request) apply — budget ~5000 units per
+      script execution. For transaction tables with millions of rows, use
+      date-range partitioning. Audit trail tables are append-only and grow fast.
+
+  workday:
+    display_name: "Workday"
+    category: "ERP/Finance"
+    connector_type: "io.delta.connectors.workday"
+    authentication_method: "OAuth2 (API Client)"
+    uc_secret_scope: "lakeflow-workday"
+    secret_keys:
+      - key: "client_id"
+        description: "Workday API client ID"
+      - key: "client_secret"
+        description: "Workday API client secret"
+      - key: "refresh_token"
+        description: "Workday OAuth2 refresh token"
+    required_config:
+      tenant_url:
+        description: "Workday tenant REST API base URL"
+        example: "https://wd5-impl-services1.workday.com/ccx/api/v1/yourcompany"
+      raas_reports:
+        description: "Report-as-a-Service endpoints for custom report extraction"
+        example:
+          - name: "headcount_report"
+            url: "/customreport2/yourcompany/ISU_INT/CR_Headcount"
+          - name: "compensation_report"
+            url: "/customreport2/yourcompany/ISU_INT/CR_Compensation"
+      worker_data:
+        description: "Whether to extract core worker (employee) data"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "daily"
+    notes: >
+      Workday RaaS (Report-as-a-Service) is the preferred extraction method.
+      Build custom reports in Workday that expose the exact fields needed.
+      Workday API rate limits are per-tenant — coordinate with HR IT. PII fields
+      require additional ISU security group access.
+
+  # ---------------------------------------------------------------------------
+  # Databases
+  # ---------------------------------------------------------------------------
+
+  snowflake:
+    display_name: "Snowflake"
+    category: "Databases"
+    connector_type: "io.delta.connectors.snowflake"
+    authentication_method: "Key Pair Authentication"
+    uc_secret_scope: "lakeflow-snowflake"
+    secret_keys:
+      - key: "private_key"
+        description: "RSA private key (PEM format, PKCS#8)"
+      - key: "private_key_passphrase"
+        description: "Passphrase for encrypted private key (optional)"
+    required_config:
+      account_identifier:
+        description: "Snowflake account identifier"
+        example: "xy12345.us-east-1"
+      user:
+        description: "Snowflake user with key pair auth configured"
+        example: "LAKEFLOW_SVC"
+      warehouse:
+        description: "Compute warehouse for extraction queries"
+        example: "ETL_WH_XSMALL"
+      database:
+        description: "Source database name"
+        example: "PROD_DB"
+      schema:
+        description: "Source schema name"
+        example: "PUBLIC"
+      tables:
+        description: "Tables to replicate"
+        example: ["CUSTOMERS", "ORDERS", "LINE_ITEMS", "PRODUCTS"]
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Key pair authentication is strongly preferred over password auth. Use an
+      X-Small warehouse to minimize Snowflake credit consumption during
+      extraction. Leverage Snowflake streams for change tracking if available.
+      Cross-cloud replication (e.g., Snowflake on AWS to Databricks on Azure)
+      incurs egress charges.
+
+  azure_sql:
+    display_name: "Azure SQL Database"
+    category: "Databases"
+    connector_type: "io.delta.connectors.sqlserver"
+    authentication_method: "Azure AD Service Principal or SQL Auth"
+    uc_secret_scope: "lakeflow-azure-sql"
+    secret_keys:
+      - key: "connection_string"
+        description: "JDBC connection string with embedded credentials"
+      - key: "password"
+        description: "SQL auth password (if not using Azure AD)"
+    required_config:
+      host:
+        description: "Azure SQL server hostname"
+        example: "yourserver.database.windows.net"
+      port:
+        description: "SQL Server port"
+        example: 1433
+      database:
+        description: "Database name"
+        example: "production_db"
+      username:
+        description: "SQL login or Azure AD service principal"
+        example: "lakeflow_reader"
+      tables:
+        description: "Tables to replicate (schema.table format)"
+        example: ["dbo.Customers", "dbo.Orders", "sales.Transactions"]
+      use_change_tracking:
+        description: "Enable SQL Server Change Tracking for incremental loads"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Enable Change Tracking on source tables for efficient incremental loads.
+      Use a read replica to avoid impacting production workloads. Azure Private
+      Link is recommended for Databricks-to-Azure SQL connectivity. Ensure
+      firewall rules allow the Databricks control plane and compute plane IPs.
+
+  postgresql:
+    display_name: "PostgreSQL"
+    category: "Databases"
+    connector_type: "io.delta.connectors.postgresql"
+    authentication_method: "Username/Password or SSL Client Certificate"
+    uc_secret_scope: "lakeflow-postgresql"
+    secret_keys:
+      - key: "password"
+        description: "PostgreSQL user password"
+      - key: "ssl_client_cert"
+        description: "SSL client certificate (PEM) for mTLS connections"
+      - key: "ssl_client_key"
+        description: "SSL client key (PEM) for mTLS connections"
+    required_config:
+      host:
+        description: "PostgreSQL hostname or IP"
+        example: "pg-primary.internal.company.com"
+      port:
+        description: "PostgreSQL port"
+        example: 5432
+      database:
+        description: "Database name"
+        example: "app_production"
+      username:
+        description: "PostgreSQL user with SELECT privileges"
+        example: "lakeflow_reader"
+      schemas:
+        description: "Schemas to replicate"
+        example: ["public", "analytics"]
+      tables:
+        description: "Specific tables (optional; omit to replicate all in schema)"
+        example: ["public.users", "public.events", "analytics.daily_metrics"]
+      use_logical_replication:
+        description: "Use PostgreSQL logical replication (CDC) for streaming changes"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Logical replication (wal_level=logical) provides real-time CDC but
+      requires PostgreSQL 10+. Creates a replication slot — monitor slot lag
+      to avoid WAL accumulation. For RDS/Aurora, enable rds.logical_replication
+      parameter. Use a read replica for snapshot-based extraction.
+
+  mysql:
+    display_name: "MySQL"
+    category: "Databases"
+    connector_type: "io.delta.connectors.mysql"
+    authentication_method: "Username/Password or SSL"
+    uc_secret_scope: "lakeflow-mysql"
+    secret_keys:
+      - key: "password"
+        description: "MySQL user password"
+    required_config:
+      host:
+        description: "MySQL hostname"
+        example: "mysql-primary.internal.company.com"
+      port:
+        description: "MySQL port"
+        example: 3306
+      database:
+        description: "Database name"
+        example: "production"
+      username:
+        description: "MySQL user with SELECT and REPLICATION SLAVE privileges"
+        example: "lakeflow_reader"
+      tables:
+        description: "Tables to replicate"
+        example: ["users", "orders", "products", "inventory"]
+      use_binlog_cdc:
+        description: "Use MySQL binlog for CDC-based incremental ingestion"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Binlog CDC requires ROW-format binary logging (binlog_format=ROW).
+      For RDS MySQL, enable binlog retention with
+      'call mysql.rds_set_configuration("binlog retention hours", 24)'.
+      GTID-based replication is preferred for Aurora MySQL. Large BLOB/TEXT
+      columns may significantly increase extraction volume.
+
+  oracle:
+    display_name: "Oracle Database"
+    category: "Databases"
+    connector_type: "io.delta.connectors.oracle"
+    authentication_method: "Username/Password or Oracle Wallet"
+    uc_secret_scope: "lakeflow-oracle"
+    secret_keys:
+      - key: "password"
+        description: "Oracle user password"
+      - key: "wallet_password"
+        description: "Oracle Wallet password (if using wallet-based auth)"
+    required_config:
+      host:
+        description: "Oracle database hostname"
+        example: "oracle-prod.internal.company.com"
+      port:
+        description: "Oracle listener port"
+        example: 1521
+      service_name:
+        description: "Oracle service name or SID"
+        example: "PRODDB"
+      username:
+        description: "Oracle user with SELECT and FLASHBACK privileges"
+        example: "LAKEFLOW_READER"
+      schemas:
+        description: "Schemas to replicate"
+        example: ["HR", "FINANCE", "SALES"]
+      tables:
+        description: "Tables to replicate (SCHEMA.TABLE format)"
+        example: ["HR.EMPLOYEES", "FINANCE.GL_ENTRIES", "SALES.ORDERS"]
+      use_logminer:
+        description: "Use Oracle LogMiner for CDC"
+        example: true
+    free_tier_compatible: false
+    recommended_schedule: "daily"
+    notes: >
+      Oracle LogMiner CDC requires ARCHIVELOG mode and supplemental logging.
+      Grant SELECT on V_$LOGMNR_CONTENTS and EXECUTE on DBMS_LOGMNR to the
+      extraction user. For Oracle RAC, connect to a specific instance to avoid
+      load balancer issues. Large enterprise schemas often exceed free tier
+      limits due to table volume.
+
+  mongodb:
+    display_name: "MongoDB"
+    category: "Databases"
+    connector_type: "io.delta.connectors.mongodb"
+    authentication_method: "SCRAM-SHA-256 or X.509 Certificate"
+    uc_secret_scope: "lakeflow-mongodb"
+    secret_keys:
+      - key: "connection_string"
+        description: "MongoDB connection string URI (includes credentials)"
+    required_config:
+      connection_uri:
+        description: "MongoDB connection URI (without credentials — use secret)"
+        example: "mongodb+srv://cluster0.abc123.mongodb.net"
+      database:
+        description: "MongoDB database name"
+        example: "production"
+      collections:
+        description: "Collections to replicate"
+        example: ["users", "orders", "products", "events"]
+      flatten_nested:
+        description: "Auto-flatten nested documents into columnar format"
+        example: true
+      schema_inference_sample_size:
+        description: "Number of documents to sample for schema inference"
+        example: 10000
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      MongoDB change streams provide real-time CDC (requires replica set or
+      sharded cluster). Schema inference works well for uniform collections
+      but may miss rare fields — increase sample size for polymorphic
+      collections. Deeply nested documents may produce wide, sparse tables;
+      consider pre-aggregation views in MongoDB.
+
+  # ---------------------------------------------------------------------------
+  # Cloud Storage
+  # ---------------------------------------------------------------------------
+
+  s3:
+    display_name: "Amazon S3"
+    category: "Cloud Storage"
+    connector_type: "io.delta.connectors.s3"
+    authentication_method: "IAM Role (Instance Profile) or Access Key"
+    uc_secret_scope: "lakeflow-s3"
+    secret_keys:
+      - key: "aws_access_key_id"
+        description: "AWS access key ID (only if not using IAM role)"
+      - key: "aws_secret_access_key"
+        description: "AWS secret access key"
+    required_config:
+      bucket:
+        description: "S3 bucket name"
+        example: "company-data-lake-raw"
+      prefix:
+        description: "S3 key prefix to scope ingestion"
+        example: "incoming/salesforce-exports/"
+      region:
+        description: "AWS region"
+        example: "us-east-1"
+      file_format:
+        description: "Format of source files"
+        example: "parquet"
+        allowed_values: ["parquet", "csv", "json", "avro", "orc", "xml"]
+      schema_hints:
+        description: "Optional explicit schema for CSV/JSON files"
+        example: {"order_id": "LONG", "amount": "DOUBLE", "order_date": "DATE"}
+      auto_detect_partitions:
+        description: "Auto-detect Hive-style partitioning (e.g., year=2024/month=01)"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      IAM role-based auth is preferred — attach the instance profile to the
+      Databricks workspace. For cross-account access, configure an IAM role
+      trust policy. Enable S3 event notifications (SQS) for file-arrival
+      triggered ingestion. Parquet and Avro are most efficient; CSV requires
+      schema hints to avoid type inference errors.
+
+  adls_gen2:
+    display_name: "Azure Data Lake Storage Gen2"
+    category: "Cloud Storage"
+    connector_type: "io.delta.connectors.adls"
+    authentication_method: "Azure AD Service Principal or Storage Account Key"
+    uc_secret_scope: "lakeflow-adls"
+    secret_keys:
+      - key: "client_id"
+        description: "Azure AD service principal application ID"
+      - key: "client_secret"
+        description: "Azure AD service principal secret"
+      - key: "tenant_id"
+        description: "Azure AD tenant ID"
+    required_config:
+      storage_account:
+        description: "ADLS Gen2 storage account name"
+        example: "companydatalake"
+      container:
+        description: "Blob container name"
+        example: "raw-data"
+      path:
+        description: "Path prefix within the container"
+        example: "incoming/erp-exports/"
+      file_format:
+        description: "Format of source files"
+        example: "parquet"
+        allowed_values: ["parquet", "csv", "json", "avro", "orc", "xml"]
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      For Databricks on Azure, use Azure AD passthrough or Unity Catalog
+      external locations for seamless access. Private endpoints provide
+      secure connectivity. Use abfss:// protocol for all ADLS Gen2 paths.
+      Event Grid notifications can trigger file-arrival ingestion.
+
+  gcs:
+    display_name: "Google Cloud Storage"
+    category: "Cloud Storage"
+    connector_type: "io.delta.connectors.gcs"
+    authentication_method: "Service Account Key (JSON)"
+    uc_secret_scope: "lakeflow-gcs"
+    secret_keys:
+      - key: "service_account_json"
+        description: "GCP service account key file contents (JSON)"
+    required_config:
+      bucket:
+        description: "GCS bucket name"
+        example: "company-data-lake-raw"
+      prefix:
+        description: "Object prefix to scope ingestion"
+        example: "incoming/"
+      project_id:
+        description: "GCP project ID"
+        example: "my-gcp-project-123"
+      file_format:
+        description: "Format of source files"
+        example: "parquet"
+        allowed_values: ["parquet", "csv", "json", "avro", "orc", "xml"]
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      For Databricks on GCP, the workspace service account can be granted
+      bucket access directly — no separate key needed. For cross-cloud
+      ingestion (GCS to Databricks on AWS/Azure), use HMAC keys or service
+      account impersonation. Pub/Sub notifications enable event-driven
+      ingestion.
+
+  # ---------------------------------------------------------------------------
+  # Streaming
+  # ---------------------------------------------------------------------------
+
+  apache_kafka:
+    display_name: "Apache Kafka"
+    category: "Streaming"
+    connector_type: "io.delta.connectors.kafka"
+    authentication_method: "SASL/SCRAM, SASL/PLAIN, SSL, or mTLS"
+    uc_secret_scope: "lakeflow-kafka"
+    secret_keys:
+      - key: "sasl_username"
+        description: "SASL username (for SASL/SCRAM or SASL/PLAIN)"
+      - key: "sasl_password"
+        description: "SASL password"
+      - key: "ssl_truststore"
+        description: "SSL truststore contents (Base64-encoded JKS)"
+      - key: "ssl_keystore"
+        description: "SSL keystore for mTLS (Base64-encoded JKS)"
+      - key: "ssl_keystore_password"
+        description: "Keystore password"
+    required_config:
+      bootstrap_servers:
+        description: "Comma-separated Kafka broker addresses"
+        example: "broker1.company.com:9092,broker2.company.com:9092,broker3.company.com:9092"
+      topics:
+        description: "Kafka topics to consume"
+        example: ["clickstream.events", "orders.created", "inventory.updates"]
+      consumer_group:
+        description: "Consumer group ID for offset tracking"
+        example: "lakeflow-ingestion-prod"
+      starting_offsets:
+        description: "Where to start consuming — earliest, latest, or specific offsets"
+        example: "earliest"
+      value_deserializer:
+        description: "Deserialization format for message values"
+        example: "json"
+        allowed_values: ["json", "avro", "protobuf", "string", "bytes"]
+      schema_registry_url:
+        description: "Confluent Schema Registry URL (required for Avro/Protobuf)"
+        example: "https://schema-registry.company.com:8081"
+    free_tier_compatible: true
+    recommended_schedule: "continuous"
+    notes: >
+      Kafka connectors run as continuous streaming jobs. Use Avro with Schema
+      Registry for schema evolution support. Set maxOffsetsPerTrigger to
+      control micro-batch size and cost. For Confluent Cloud, use API key
+      auth (SASL/PLAIN over SSL). Monitor consumer lag to detect ingestion
+      bottlenecks.
+
+  amazon_kinesis:
+    display_name: "Amazon Kinesis Data Streams"
+    category: "Streaming"
+    connector_type: "io.delta.connectors.kinesis"
+    authentication_method: "IAM Role (Instance Profile) or Access Key"
+    uc_secret_scope: "lakeflow-kinesis"
+    secret_keys:
+      - key: "aws_access_key_id"
+        description: "AWS access key ID (only if not using IAM role)"
+      - key: "aws_secret_access_key"
+        description: "AWS secret access key"
+    required_config:
+      stream_name:
+        description: "Kinesis stream name"
+        example: "prod-clickstream-events"
+      region:
+        description: "AWS region of the Kinesis stream"
+        example: "us-east-1"
+      starting_position:
+        description: "Where to start reading — TRIM_HORIZON, LATEST, or AT_TIMESTAMP"
+        example: "TRIM_HORIZON"
+      record_format:
+        description: "Format of Kinesis records"
+        example: "json"
+        allowed_values: ["json", "csv", "avro", "protobuf"]
+    free_tier_compatible: true
+    recommended_schedule: "continuous"
+    notes: >
+      Kinesis connectors run as continuous streaming jobs. Use Enhanced Fan-Out
+      for dedicated throughput per consumer. Kinesis Data Streams retention
+      default is 24 hours — extend to 7 days for recovery scenarios. IAM role
+      auth is preferred; ensure the role has kinesis:GetRecords,
+      kinesis:GetShardIterator, and kinesis:DescribeStream permissions.
+
+  azure_event_hubs:
+    display_name: "Azure Event Hubs"
+    category: "Streaming"
+    connector_type: "io.delta.connectors.eventhubs"
+    authentication_method: "SAS Policy or Azure AD (Managed Identity)"
+    uc_secret_scope: "lakeflow-eventhubs"
+    secret_keys:
+      - key: "connection_string"
+        description: "Event Hubs connection string with SAS key"
+    required_config:
+      namespace:
+        description: "Event Hubs namespace"
+        example: "company-events-prod"
+      event_hub_name:
+        description: "Specific Event Hub (topic) name"
+        example: "telemetry-events"
+      consumer_group:
+        description: "Consumer group name"
+        example: "lakeflow-consumer"
+      starting_position:
+        description: "Starting position — earliest, latest, or enqueued time"
+        example: "earliest"
+      record_format:
+        description: "Format of event payloads"
+        example: "json"
+    free_tier_compatible: true
+    recommended_schedule: "continuous"
+    notes: >
+      Event Hubs supports the Kafka protocol — you can alternatively use the
+      Kafka connector with Event Hubs-compatible bootstrap servers. For
+      Databricks on Azure, Managed Identity auth eliminates secrets management.
+      Standard tier supports up to 32 partitions; Premium/Dedicated for higher
+      throughput.
+
+  # ---------------------------------------------------------------------------
+  # SaaS Applications
+  # ---------------------------------------------------------------------------
+
+  servicenow:
+    display_name: "ServiceNow"
+    category: "SaaS"
+    connector_type: "io.delta.connectors.servicenow"
+    authentication_method: "OAuth2 (Client Credentials)"
+    uc_secret_scope: "lakeflow-servicenow"
+    secret_keys:
+      - key: "client_id"
+        description: "ServiceNow OAuth application client ID"
+      - key: "client_secret"
+        description: "ServiceNow OAuth application client secret"
+    required_config:
+      instance_url:
+        description: "ServiceNow instance URL"
+        example: "https://yourcompany.service-now.com"
+      tables:
+        description: "ServiceNow tables to ingest"
+        example: ["incident", "change_request", "cmdb_ci", "sys_user", "task"]
+      api_version:
+        description: "Table API version"
+        example: "v2"
+      sysparm_query:
+        description: "Optional encoded query filter for selective extraction"
+        example: "active=true^sys_updated_on>=javascript:gs.beginningOfLast30Days()"
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Use the Table API with sysparm_query for incremental loads based on
+      sys_updated_on. The CMDB tables (cmdb_ci_*) can be very large — scope
+      to relevant CI classes. ServiceNow rate limits vary by instance tier;
+      enterprise instances allow higher concurrency.
+
+  zendesk:
+    display_name: "Zendesk"
+    category: "SaaS"
+    connector_type: "io.delta.connectors.zendesk"
+    authentication_method: "API Token or OAuth2"
+    uc_secret_scope: "lakeflow-zendesk"
+    secret_keys:
+      - key: "api_token"
+        description: "Zendesk API token"
+      - key: "email"
+        description: "Email address associated with the API token"
+    required_config:
+      subdomain:
+        description: "Zendesk subdomain"
+        example: "yourcompany"
+      resources:
+        description: "Zendesk resources to ingest"
+        example: ["tickets", "users", "organizations", "ticket_metrics", "satisfaction_ratings"]
+      incremental_export:
+        description: "Use the Incremental Exports API for efficient change tracking"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      The Incremental Exports API is the most efficient method and supports
+      cursor-based pagination. Available on Professional plan and above.
+      Rate limit is 10 requests per minute for incremental endpoints. Ticket
+      comments and audit logs are separate API calls — budget for additional
+      requests.
+
+  jira:
+    display_name: "Atlassian Jira"
+    category: "SaaS"
+    connector_type: "io.delta.connectors.jira"
+    authentication_method: "API Token (Atlassian Cloud) or PAT (Data Center)"
+    uc_secret_scope: "lakeflow-jira"
+    secret_keys:
+      - key: "api_token"
+        description: "Atlassian API token"
+      - key: "email"
+        description: "Email address for API token authentication"
+    required_config:
+      base_url:
+        description: "Jira instance URL"
+        example: "https://yourcompany.atlassian.net"
+      projects:
+        description: "Jira project keys to ingest"
+        example: ["ENG", "DATA", "OPS", "SUPPORT"]
+      issue_types:
+        description: "Issue types to include (omit for all)"
+        example: ["Story", "Bug", "Task", "Epic"]
+      jql_filter:
+        description: "Optional JQL for custom filtering"
+        example: "project in (ENG, DATA) AND updated >= -30d"
+      include_changelogs:
+        description: "Include issue change history for workflow analytics"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "daily"
+    notes: >
+      Use JQL with 'updated >= -Nd' for efficient incremental extraction.
+      Changelogs are essential for cycle time and flow metrics but increase
+      data volume significantly. Atlassian Cloud rate limits are per-user
+      (450 requests per minute). For large instances, paginate with startAt
+      and maxResults.
+
+  stripe:
+    display_name: "Stripe"
+    category: "SaaS"
+    connector_type: "io.delta.connectors.stripe"
+    authentication_method: "API Key (Restricted Key)"
+    uc_secret_scope: "lakeflow-stripe"
+    secret_keys:
+      - key: "api_key"
+        description: "Stripe restricted API key with read-only access"
+    required_config:
+      objects:
+        description: "Stripe objects to ingest"
+        example: ["charges", "customers", "invoices", "subscriptions", "payment_intents", "refunds", "disputes"]
+      account_id:
+        description: "Stripe account ID (for Connect platforms with multiple accounts)"
+        example: "acct_1234567890"
+      lookback_window_days:
+        description: "Number of days to look back for incremental loads"
+        example: 3
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Use a restricted API key with only the read permissions needed. Stripe
+      list endpoints support created[gte] and created[lte] for time-based
+      filtering. Rate limit is 100 requests/second in live mode. For high-
+      volume platforms, use the Sigma (SQL) export or data pipeline feature
+      for bulk extraction. Balance transactions are the source of truth for
+      financial reconciliation.
+
+  shopify:
+    display_name: "Shopify"
+    category: "SaaS"
+    connector_type: "io.delta.connectors.shopify"
+    authentication_method: "Custom App (Admin API Access Token)"
+    uc_secret_scope: "lakeflow-shopify"
+    secret_keys:
+      - key: "access_token"
+        description: "Shopify Admin API access token from custom app"
+    required_config:
+      shop_domain:
+        description: "Shopify store domain"
+        example: "your-store.myshopify.com"
+      api_version:
+        description: "Shopify Admin API version"
+        example: "2024-10"
+      resources:
+        description: "Shopify resources to ingest"
+        example: ["orders", "products", "customers", "inventory_items", "collections"]
+      incremental_field:
+        description: "Field used for incremental extraction"
+        example: "updated_at"
+    free_tier_compatible: true
+    recommended_schedule: "hourly"
+    notes: >
+      Use the GraphQL Admin API (Bulk Operations) for large datasets — it
+      generates JSONL files for efficient download. REST API is limited to
+      250 records per page with rate limits of 2 requests/second (standard)
+      or 4/second (Shopify Plus). Use updated_at_min for incremental loads.
+      Order data includes line items, fulfillments, and refunds in nested
+      structures.
+
+  # ---------------------------------------------------------------------------
+  # Data Warehouses
+  # ---------------------------------------------------------------------------
+
+  google_bigquery:
+    display_name: "Google BigQuery"
+    category: "Data Warehouses"
+    connector_type: "io.delta.connectors.bigquery"
+    authentication_method: "Service Account Key (JSON)"
+    uc_secret_scope: "lakeflow-bigquery"
+    secret_keys:
+      - key: "service_account_json"
+        description: "GCP service account key file contents (JSON)"
+    required_config:
+      project_id:
+        description: "GCP project containing the BigQuery datasets"
+        example: "analytics-prod-123"
+      datasets:
+        description: "BigQuery datasets to replicate"
+        example: ["analytics", "marketing", "finance"]
+      tables:
+        description: "Specific tables (optional; omit to replicate entire datasets)"
+        example: ["analytics.events", "analytics.sessions", "marketing.campaigns"]
+      materialization_dataset:
+        description: "Temporary dataset for BigQuery export staging"
+        example: "lakeflow_staging"
+      use_storage_api:
+        description: "Use BigQuery Storage Read API for faster extraction"
+        example: true
+    free_tier_compatible: true
+    recommended_schedule: "daily"
+    notes: >
+      The BigQuery Storage Read API is 10x faster than the older export-to-GCS
+      method. Grant bigquery.readSession.create and bigquery.tables.getData
+      to the service account. Cross-cloud extraction (BigQuery to Databricks
+      on AWS/Azure) incurs egress charges — estimate ~$0.12/GB. For
+      partitioned tables, use partition filters to limit scan scope.
+
+  amazon_redshift:
+    display_name: "Amazon Redshift"
+    category: "Data Warehouses"
+    connector_type: "io.delta.connectors.redshift"
+    authentication_method: "IAM Role or Username/Password"
+    uc_secret_scope: "lakeflow-redshift"
+    secret_keys:
+      - key: "password"
+        description: "Redshift user password"
+      - key: "aws_access_key_id"
+        description: "AWS access key for UNLOAD to S3 (if not using IAM role)"
+      - key: "aws_secret_access_key"
+        description: "AWS secret access key for UNLOAD to S3"
+    required_config:
+      host:
+        description: "Redshift cluster endpoint"
+        example: "my-cluster.abc123.us-east-1.redshift.amazonaws.com"
+      port:
+        description: "Redshift port"
+        example: 5439
+      database:
+        description: "Redshift database name"
+        example: "analytics"
+      username:
+        description: "Redshift user with SELECT permissions"
+        example: "lakeflow_reader"
+      schemas:
+        description: "Schemas to replicate"
+        example: ["public", "reporting"]
+      tables:
+        description: "Specific tables (optional)"
+        example: ["public.fact_orders", "public.dim_customers", "reporting.daily_kpis"]
+      unload_s3_path:
+        description: "S3 path for Redshift UNLOAD staging"
+        example: "s3://company-etl-staging/redshift-unload/"
+      unload_iam_role:
+        description: "IAM role ARN attached to Redshift for UNLOAD"
+        example: "arn:aws:iam::123456789012:role/RedshiftUnloadRole"
+    free_tier_compatible: true
+    recommended_schedule: "daily"
+    notes: >
+      Redshift UNLOAD to S3 + Auto Loader is the most efficient extraction
+      pattern. Grant the Redshift cluster an IAM role with S3 write access to
+      the staging bucket. For Redshift Serverless, use the workgroup endpoint.
+      Redshift Spectrum external tables can be read directly if data is already
+      in S3/Parquet format.

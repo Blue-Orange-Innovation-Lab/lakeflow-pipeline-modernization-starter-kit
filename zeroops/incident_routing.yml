@@ -1,0 +1,375 @@
+# =============================================================================
+# Genie ZeroOps Integration Pack - Incident Routing Rules
+# =============================================================================
+# Databricks Lakeflow Pipeline Modernization Starter Kit
+# Blue Orange Digital
+#
+# Defines failure taxonomy, routing rules, SLA response times, and alert
+# suppression policies. ZeroOps uses this configuration to classify incidents
+# and route them to the correct team with the appropriate urgency.
+#
+# IMPORTANT: All auto_remediation_eligible flags default to false. ZeroOps
+# proposes fixes but does NOT apply them without human approval.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Failure Type Taxonomy
+# -----------------------------------------------------------------------------
+# Each failure type includes:
+#   - severity_default: baseline severity (may be elevated by classification rules)
+#   - auto_remediation_eligible: whether ZeroOps MAY auto-remediate (all false)
+#   - escalation_path: ordered list of teams/roles for escalation
+#   - runbook_link: link to the relevant runbook section
+#   - typical_resolution_time: expected time to resolve
+#   - detection_signals: how ZeroOps identifies this failure type
+# -----------------------------------------------------------------------------
+failure_types:
+
+  schema_evolution:
+    description: >
+      Upstream source schema has changed in a way that breaks pipeline
+      expectations. Includes column additions, removals, type changes,
+      and constraint modifications.
+    severity_default: "P3"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "data-platform-lead"
+    runbook_link: "zeroops/zeroops_runbook.md#schema-evolution"
+    typical_resolution_time: "2-4 hours"
+    detection_signals:
+      - "AnalysisException: cannot resolve column"
+      - "DELTA_SCHEMA_CHANGE_SINCE_ANALYSIS"
+      - "Schema mismatch detected"
+    proposed_actions:
+      - "Analyze schema diff between current and expected"
+      - "Determine if change is additive (safe) or breaking"
+      - "For additive changes: propose schema evolution merge"
+      - "For breaking changes: propose mapping transformation"
+
+  source_unavailable:
+    description: >
+      External data source (API, database, file system, cloud storage)
+      is unreachable or returning errors.
+    severity_default: "P2"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "source-system-owner"
+      - "data-platform-lead"
+    runbook_link: "zeroops/zeroops_runbook.md#source-unavailable"
+    typical_resolution_time: "30 minutes - 4 hours"
+    detection_signals:
+      - "Connection refused"
+      - "Connection timed out"
+      - "HTTP 5xx"
+      - "Unable to access"
+      - "NoSuchBucketException"
+      - "Access Denied to external location"
+    proposed_actions:
+      - "Verify source endpoint health via connectivity check"
+      - "Check if source is in planned maintenance"
+      - "Propose retry with exponential backoff"
+      - "If backup source configured, propose failover"
+
+  data_quality_violation:
+    description: >
+      DLT expectations or custom data quality rules have detected data
+      that violates defined constraints. Pipeline may continue running
+      (with quarantined rows) or may fail depending on expectation type.
+    severity_default: "P3"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "data-quality-lead"
+      - "data-steward"
+    runbook_link: "zeroops/zeroops_runbook.md#data-quality-violation"
+    typical_resolution_time: "1-4 hours"
+    detection_signals:
+      - "EXPECT violation"
+      - "EXPECT_OR_DROP violation"
+      - "EXPECT_OR_FAIL violation"
+      - "Constraint .* violated"
+      - "Data quality check failed"
+    proposed_actions:
+      - "Identify which expectations were violated"
+      - "Sample violating records for review"
+      - "Trace upstream lineage to find root cause"
+      - "Propose quarantine rules if not already in place"
+
+  compute_timeout:
+    description: >
+      Pipeline execution exceeded the configured timeout or cluster
+      auto-termination killed the job before completion.
+    severity_default: "P3"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "data-platform-lead"
+    runbook_link: "zeroops/zeroops_runbook.md#compute-timeout"
+    typical_resolution_time: "1-2 hours"
+    detection_signals:
+      - "Job .* timed out"
+      - "Cluster terminated while job was running"
+      - "SparkException: Job aborted due to stage failure"
+      - "CANCELLED"
+    proposed_actions:
+      - "Analyze execution plan for data skew or inefficient joins"
+      - "Compare data volume to historical baseline"
+      - "Propose increased timeout or cluster scaling"
+      - "Propose query optimization if applicable"
+
+  out_of_memory:
+    description: >
+      Pipeline failed due to insufficient memory on driver or executor
+      nodes. Typically caused by data skew, large broadcasts, or
+      undersized clusters.
+    severity_default: "P2"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "data-platform-lead"
+    runbook_link: "zeroops/zeroops_runbook.md#out-of-memory"
+    typical_resolution_time: "1-3 hours"
+    detection_signals:
+      - "java.lang.OutOfMemoryError"
+      - "Container killed by YARN for exceeding memory limits"
+      - "Driver memory exceeded"
+      - "ExecutorLostFailure"
+    proposed_actions:
+      - "Analyze memory usage profile from Spark UI metrics"
+      - "Identify skewed partitions or large broadcast variables"
+      - "Propose cluster upsize (larger node type or more workers)"
+      - "Propose repartitioning strategy for skewed data"
+
+  permission_denied:
+    description: >
+      Pipeline lacks required permissions to read sources, write targets,
+      or access Unity Catalog objects.
+    severity_default: "P2"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "security-admin"
+      - "unity-catalog-admin"
+    runbook_link: "zeroops/zeroops_runbook.md#permission-denied"
+    typical_resolution_time: "30 minutes - 2 hours"
+    detection_signals:
+      - "PERMISSION_DENIED"
+      - "AccessDeniedException"
+      - "User does not have privilege"
+      - "INSUFFICIENT_PRIVILEGES"
+      - "NOT_FOUND.*catalog"
+    proposed_actions:
+      - "Identify exact permission missing (SELECT, USE, MODIFY, etc.)"
+      - "Trace which principal needs the grant"
+      - "Draft GRANT statement for review by security admin"
+      - "Verify no recent permission revocations in audit log"
+
+  checkpoint_corruption:
+    description: >
+      Streaming pipeline checkpoint data is corrupted or inconsistent,
+      preventing the pipeline from resuming from its last known offset.
+    severity_default: "P2"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "data-platform-lead"
+      - "senior-data-engineer"
+    runbook_link: "zeroops/zeroops_runbook.md#checkpoint-corruption"
+    typical_resolution_time: "2-6 hours"
+    detection_signals:
+      - "Checkpoint .* not found"
+      - "Failed to read checkpoint"
+      - "Incompatible checkpoint version"
+      - "OffsetOutOfRangeException"
+      - "StreamingQueryException.*checkpoint"
+    proposed_actions:
+      - "Assess data loss risk from checkpoint reset"
+      - "Identify last valid checkpoint offset"
+      - "Propose checkpoint reset with specific offset"
+      - "Validate downstream idempotency for potential replay"
+
+  dependency_failure:
+    description: >
+      An upstream pipeline that this pipeline depends on has failed,
+      producing stale or missing data.
+    severity_default: "P3"
+    auto_remediation_eligible: false
+    escalation_path:
+      - "data-engineering-oncall"
+      - "upstream-pipeline-owner"
+    runbook_link: "zeroops/zeroops_runbook.md#dependency-failure"
+    typical_resolution_time: "Depends on upstream resolution"
+    detection_signals:
+      - "Input table .* has not been updated since"
+      - "Upstream pipeline .* in FAILED state"
+      - "Data freshness SLA violated for dependency"
+      - "FileNotFoundException.*input"
+    proposed_actions:
+      - "Trace upstream dependency via Unity Catalog lineage"
+      - "Check upstream pipeline status and recent runs"
+      - "Notify upstream pipeline owner"
+      - "Propose wait-and-retry if upstream is being remediated"
+
+# -----------------------------------------------------------------------------
+# Routing Rules
+# -----------------------------------------------------------------------------
+# Maps failure types and pipeline attributes to specific notification targets.
+# The first matching rule wins; order matters.
+# -----------------------------------------------------------------------------
+routing_rules:
+  - name: "pii_pipeline_failures"
+    description: "Any failure in a pipeline processing PII data"
+    match:
+      data_classification:
+        - "pii"
+        - "phi"
+    notify:
+      - target: "security-data-oncall"
+        method: "pagerduty"
+      - target: "data-engineering-oncall"
+        method: "slack"
+      - target: "compliance-team"
+        method: "email"
+
+  - name: "critical_serving_failures"
+    description: "Failures in prod serving pipelines (customer-facing)"
+    match:
+      pipeline_name_pattern: "prod_serving_*"
+    notify:
+      - target: "data-engineering-oncall"
+        method: "pagerduty"
+      - target: "data-platform-lead"
+        method: "slack"
+      - target: "product-oncall"
+        method: "slack"
+
+  - name: "ingestion_source_failures"
+    description: "Source unavailability in ingestion pipelines"
+    match:
+      pipeline_name_pattern: "prod_ingestion_*"
+      failure_type: "source_unavailable"
+    notify:
+      - target: "data-engineering-oncall"
+        method: "slack"
+      - target: "source-system-owner"
+        method: "email"
+
+  - name: "permission_issues"
+    description: "Permission denied errors routed to security admin"
+    match:
+      failure_type: "permission_denied"
+    notify:
+      - target: "data-engineering-oncall"
+        method: "slack"
+      - target: "security-admin"
+        method: "email"
+
+  - name: "data_quality_issues"
+    description: "Data quality violations routed to data quality lead"
+    match:
+      failure_type: "data_quality_violation"
+    notify:
+      - target: "data-engineering-oncall"
+        method: "slack"
+      - target: "data-quality-lead"
+        method: "email"
+
+  - name: "default_routing"
+    description: "Default catch-all routing for unmatched incidents"
+    match:
+      any: true
+    notify:
+      - target: "data-engineering-oncall"
+        method: "slack"
+
+# -----------------------------------------------------------------------------
+# Alert Suppression Rules
+# -----------------------------------------------------------------------------
+# Suppress notifications under specific conditions to reduce noise.
+# Suppressed incidents are still logged and tracked; only notifications
+# and remediation proposals are suppressed.
+# -----------------------------------------------------------------------------
+alert_suppression:
+  rules:
+    - name: "planned_maintenance_window"
+      description: "Suppress during active maintenance windows"
+      condition:
+        maintenance_window_active: true
+      suppress_notifications: true
+      suppress_remediation: true
+      log_reason: "Suppressed: active maintenance window"
+
+    - name: "known_issue_tagged"
+      description: "Suppress for incidents tagged as known issues"
+      condition:
+        incident_tag: "known_issue"
+      suppress_notifications: true
+      suppress_remediation: false  # Still propose fixes
+      log_reason: "Suppressed notification: known issue"
+
+    - name: "expected_schema_change"
+      description: "Suppress schema evolution alerts during migration windows"
+      condition:
+        failure_type: "schema_evolution"
+        pipeline_tag: "schema_migration_in_progress"
+      suppress_notifications: true
+      suppress_remediation: true
+      log_reason: "Suppressed: expected schema change during migration"
+
+    - name: "transient_retry_in_progress"
+      description: "Suppress alerts when a retry is already in progress"
+      condition:
+        active_remediation_in_progress: true
+        failure_type_same_as_active: true
+      suppress_notifications: true
+      suppress_remediation: true
+      log_reason: "Suppressed: retry already in progress"
+
+    - name: "duplicate_within_dedup_window"
+      description: "Suppress duplicate notifications within dedup window"
+      condition:
+        same_pipeline_same_failure_within_minutes: 15
+      suppress_notifications: true
+      suppress_remediation: false
+      log_reason: "Suppressed: duplicate within dedup window"
+
+# -----------------------------------------------------------------------------
+# SLA Response Times by Severity
+# -----------------------------------------------------------------------------
+# Defines the maximum acceptable time for acknowledgment and resolution
+# at each severity level. These drive auto-escalation behavior.
+# -----------------------------------------------------------------------------
+sla_response_times:
+  P1:
+    description: "Critical - customer-facing or platinum-SLA impacted"
+    acknowledgment: "15 minutes"
+    initial_response: "15 minutes"
+    resolution_target: "1 hour"
+    escalation_after_no_ack: "15 minutes"
+    business_hours_only: false
+
+  P2:
+    description: "High - gold-SLA impacted, PII pipelines, high-fanout"
+    acknowledgment: "30 minutes"
+    initial_response: "1 hour"
+    resolution_target: "4 hours"
+    escalation_after_no_ack: "30 minutes"
+    business_hours_only: false
+
+  P3:
+    description: "Medium - silver-SLA, data quality issues, standard failures"
+    acknowledgment: "2 hours"
+    initial_response: "4 hours"
+    resolution_target: "24 hours"
+    escalation_after_no_ack: "4 hours"
+    business_hours_only: true
+
+  P4:
+    description: "Low - bronze-SLA, informational, performance degradation"
+    acknowledgment: "next business day"
+    initial_response: "next business day"
+    resolution_target: "5 business days"
+    escalation_after_no_ack: "2 business days"
+    business_hours_only: true
